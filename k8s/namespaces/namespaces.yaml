@@ -33,3 +33,10 @@ metadata:
   name: website
   annotations:
     argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opencode
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
