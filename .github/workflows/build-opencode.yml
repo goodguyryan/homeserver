@@ -1,0 +1,52 @@
+name: Build OpenCode
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the development image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homeserver-opencode:sha-${GITHUB_SHA:0:12}"
+          docker build --platform linux/amd64 --tag "$image" ./opencode
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Check tools and password-protected server
+        run: |
+          OPENCODE_PASSWORD=$(openssl rand -hex 24)
+          export OPENCODE_PASSWORD
+          id=$(docker run -d --network none --cap-drop ALL -e OPENCODE_PASSWORD "$IMAGE")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          docker exec "$id" bash -ec '
+            test "$(id -u)" -ne 0
+            test -w "$HOME"
+            for tool in git ssh curl rg node npm python3 pip3 gcc g++ make; do
+              command -v "$tool"
+            done
+            url=http://127.0.0.1:4096/api/info
+            status=$(curl -sS --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 \
+              -u "opencode:$OPENCODE_PASSWORD" -o /dev/null -w "%{http_code}" "$url")
+            test "$status" = 200
+            test "$(curl -sS --max-time 5 -o /dev/null -w "%{http_code}" "$url")" = 401
+          '
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the tested image
+        run: |
+          docker push "$IMAGE"
+          echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
