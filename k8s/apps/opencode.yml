@@ -1,0 +1,146 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opencode-data
+  namespace: opencode
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 64Gi
+---
+# Governing service for the StatefulSet's stable pod DNS name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: opencode-headless
+  namespace: opencode
+spec:
+  clusterIP: None
+  selector:
+    app: opencode
+  ports:
+    - name: http
+      port: 4096
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: opencode
+  namespace: opencode
+spec:
+  serviceName: opencode-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opencode
+  template:
+    metadata:
+      labels:
+        app: opencode
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: k8-worker2
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: opencode
+          image: ghcr.io/goodguyryan/homeserver-opencode:sha-a7dcf5911f05@sha256:7ef85eac3c6aa4db3c32df80eee8b73d83f7ef0e7c6d0d9b6aafde6c3f8293b3
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: OPENCODE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: opencode-auth
+                  key: password
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              : "${OPENCODE_PASSWORD:?Server password is required}"
+              umask 077
+              mkdir -p "$HOME/workspace"
+              cd "$HOME/workspace"
+              exec opencode serve --hostname 0.0.0.0 --port 4096
+          ports:
+            - name: http
+              containerPort: 4096
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  curl -qfsS --max-time 3 -o /dev/null \
+                    -u "opencode:$OPENCODE_PASSWORD" http://127.0.0.1:4096/api/info
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - name: opencode-data
+              mountPath: /home/opencode
+      volumes:
+        - name: opencode-data
+          persistentVolumeClaim:
+            claimName: opencode-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opencode
+  namespace: opencode
+spec:
+  type: ClusterIP
+  selector:
+    app: opencode
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: opencode
+  namespace: opencode
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - opencode
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: opencode
+                port:
+                  number: 80
