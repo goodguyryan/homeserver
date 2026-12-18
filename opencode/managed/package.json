@@ -1,0 +1,26 @@
+{
+  "name": "opencode-managed-offline",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "lint": "prettier --check *.ts",
+    "test": "npm run build && node --test dist/*.test.js",
+    "prerequest": "tsc",
+    "request": "node dist/managed.js --stdin",
+    "premanaged": "tsc",
+    "managed": "node dist/managed.js",
+    "predemo": "tsc",
+    "demo": "node dist/demo.js"
+  },
+  "dependencies": {
+    "@opencode/client": "2.6.1",
+    "@opencode/cli": "2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "typescript": "5.9.3",
+    "prettier": "3.6.2"
+  }
+}
