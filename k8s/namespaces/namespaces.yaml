@@ -23,6 +23,13 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
+  name: jellyfin
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
+---
+apiVersion: v1
+kind: Namespace
+metadata:
   name: monitoring
   annotations:
     argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
