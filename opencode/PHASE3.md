@@ -116,6 +116,43 @@ won, and repeated cancellation did not release twice. The live private
 health URL also challenged the browser for credentials. No credentials
 entered or ordinary conversation submitted.
 
+### Homelab release checkpoint after b86eb10
+
+- Authenticated read-only preflight finished. Private evidence is in
+  ignored managed/out/preflight-20261219-154516.txt. Confirmed k8-cp1,
+  kubernetes-admin@kubernetes, Kubernetes 1.36.2, the cluster UID and
+  the original claim UID. Both homeserver-k8s and homeserver-namespaces
+  were Synced and Healthy at b1591af on main. No pending drift reported.
+  Only the apps application auto-prunes. No existing worker namespace,
+  managed Deployment or managed claim. No homelab writes by the agent.
+- OpenCode 1/1, zero restarts, service endpoint on 4096, token mount off,
+  original 64Gi local-path RWO claim Bound, private Tailscale ingress and
+  proxy running. Original image digest
+  sha256:7ef85eac3c6aa4db3c32df80eee8b73d83f7ef0e7c6d0d9b6aafde6c3f8293b3.
+  Two eligible nodes had about 31.6 and 24.7 decimal GB of unrequested
+  memory and 4845m and 1900m CPU. This measures declared requests only.
+  Admission policies and bindings served at v1. Admin list/watch allowed.
+  Proposed worker unable to create pods or read Secrets in preflight.
+- Promoted 13 static resources to apps/opencode-managed.yml. Keep the
+  protected namespace in the same Argo application for ordered sync.
+  Wave 0 namespace, 1 restrictions and permissions, 2 dedicated server
+  and protected 2Gi state, 3 private ingress. Only two observed /32 API
+  addresses allowed. Nine added ingress lines including the wave. No
+  planned prune, StatefulSet restart or original storage changes. Two
+  renders matched and all 19 objects passed strict 1.36 schema validation.
+- The paired network check caught missing per-pod rules on a restarted
+  disposable k3d server after an IP change. New connections still succeeded
+  under deny. Restored the local API /32 and restarted only that test
+  server at its current address. Run oc-net-8c4f80f00409b64b verified
+  baseline, Egress denial, recovery, Ingress denial and recovery, each
+  on three fresh connections. Quota at 0/20G, worker denied creating
+  Pods and Jobs and reading Secrets. All probe objects removed.
+  This checks the plugin with tokenless peers in opencode. Inspect actual
+  worker selectors and effective policy separately. Live enforcement,
+  authenticated route, deployment and all homelab tasks remain untested.
+- Next gate is human merge of PR 20. Verify the actual merged tree and
+  Argo revision before live testing. Keep admissions paused until verified.
+
 ## Operator and recovery notes
 
 The browser action is an authenticated sibling of the hosted OpenCode UI.
@@ -141,14 +178,19 @@ developer after receipt and leaves the namespace ceiling at 20G.
   `node opencode/deploy/render.mjs <service-IPv4> <api-endpoint-IPv4>`.
   This assumes one stable IPv4 API backend on 6443 and a tailscale
   namespace. Verify those assumptions and policy support before promotion.
-  Review the generated files against current main. Only the two new files
-  and one ingress prefix belong in k8s. The original workload and its
+  Review the generated files against current main. Only the new managed
+  file and the ingress prefix and wave belong in k8s. The original workload and its
   claim should have no changes. Keep namespace creation and controller
   startup ordered and ensure the new PVC is protected from prune.
 - After human merge, watch the two Argo applications reach the actual
   merged SHA. Confirm the exact image IDs, new 2Gi claim, original PVC
   identity, private auth, existing profiles, quotas and denied connections
   against a controlled in-cluster endpoint before enabling fixtures.
+  After confirming the UI is paused, run
+  `.\opencode\deploy\check-network.ps1 -MergedSha <full-sha> -Preflight <original-report-path>`.
+  It checks both eligible nodes sequentially and records an ignored report.
+  If interrupted, inspect the printed opencode-probe label in opencode and
+  remove only that run's probe Pods and NetworkPolicies if still present.
   The dedicated controller starts paused on a fresh database. Pause
   persists across restarts. Never enable general repository traffic.
 - Once deployed, open `/managed/` on the existing private OpenCode host.

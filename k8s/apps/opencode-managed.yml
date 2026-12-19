@@ -1,0 +1,291 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opencode-workers
+  annotations:
+    # Keep this namespace and its safety controls in the same ordered sync.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: scripted-worker
+  namespace: opencode-workers
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: worker-pool
+  namespace: opencode-workers
+spec:
+  hard:
+    requests.memory: 20G
+    limits.memory: 20G
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: private-workers
+  namespace: opencode-workers
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencode
+          podSelector:
+            matchLabels:
+              app: scripted-controller
+      ports:
+        - { protocol: TCP, port: 8081 }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: dispatch
+  namespace: opencode-workers
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: dispatch
+  namespace: opencode-workers
+subjects:
+  - kind: ServiceAccount
+    name: scripted-controller
+    namespace: opencode
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dispatch
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: opencode-scripted-workers
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: dedicated-namespace
+      expression: "request.namespace == 'opencode-workers'"
+  variables:
+    - name: s
+      expression: object.spec
+    - name: c
+      expression: object.spec.containers[0]
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:opencode:scripted-controller' &&
+        variables.s.serviceAccountName == 'scripted-worker' &&
+        variables.s.automountServiceAccountToken == false &&
+        variables.s.enableServiceLinks == false &&
+        variables.s.restartPolicy == 'Never' &&
+        variables.s.activeDeadlineSeconds == 300 &&
+        !has(variables.s.runtimeClassName) && !has(variables.s.imagePullSecrets) &&
+        !has(variables.s.hostAliases) && !has(variables.s.overhead) &&
+        !has(variables.s.hostNetwork) && !has(variables.s.hostPID) && !has(variables.s.hostIPC) &&
+        !has(variables.s.initContainers) && !has(variables.s.ephemeralContainers) &&
+        variables.s.containers.size() == 1 &&
+        variables.s.volumes.size() == 1 && has(variables.s.volumes[0].emptyDir) &&
+        variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
+      message: Only the managed dispatcher and disposable template are permitted
+    - expression: >-
+        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab' &&
+        variables.c.command == ['/isolate','node','dist/worker.js'] &&
+        !has(variables.c.args) && !has(variables.c.lifecycle) &&
+        !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
+        !has(variables.c.workingDir) &&
+        !has(variables.c.env[1].valueFrom) && !has(variables.c.env[2].valueFrom) &&
+        !has(variables.c.livenessProbe) && !has(variables.c.startupProbe) &&
+        !has(variables.c.readinessProbe) &&
+        variables.c.volumeMounts.size() == 1 && variables.c.volumeMounts[0].mountPath == '/work' &&
+        !has(variables.c.envFrom) && variables.c.env.size() == 3 &&
+        variables.c.env[0].name == 'POD_UID' && variables.c.env[0].valueFrom.fieldRef.fieldPath == 'metadata.uid' &&
+        variables.c.env[1].name == 'GENERATION' && variables.c.env[1].value == object.metadata.labels['generation'] &&
+        variables.c.env[2].name == 'ROLE' && variables.c.env[2].value in ['flash','developer','reviewer','tester'] &&
+        variables.c.securityContext.readOnlyRootFilesystem &&
+        variables.c.securityContext.allowPrivilegeEscalation == false &&
+        variables.s.securityContext.runAsUser == 1000 &&
+        variables.s.securityContext.seccompProfile.type == 'RuntimeDefault'
+      message: Invalid worker image or runtime
+    - expression: >-
+        variables.c.resources.requests == variables.c.resources.limits &&
+        variables.c.resources.requests.size() == 3 &&
+        variables.c.resources.requests['memory'] == (variables.c.env[2].value == 'developer' ? '4G' : '2G') &&
+        variables.c.resources.requests['cpu'] in ['250m','500m','1'] &&
+        variables.c.resources.requests['ephemeral-storage'] in ['128Mi','256Mi','512Mi']
+      message: Invalid worker profile
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: opencode-scripted-workers
+spec:
+  policyName: opencode-scripted-workers
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: opencode-workers
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  name: scripted-controller
+  namespace: opencode
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: scripted-state
+  namespace: opencode
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  name: scripted-controller
+  namespace: opencode
+spec:
+  selector:
+    app: scripted-controller
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  name: scripted-controller
+  namespace: opencode
+spec:
+  podSelector:
+    matchLabels:
+      app: scripted-controller
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencode-workers
+          podSelector:
+            matchLabels:
+              app: scripted-worker
+      ports:
+        - {protocol: TCP, port: 8081}
+    - to:
+        - ipBlock: {cidr: 192.168.10.10/32}
+        - ipBlock: {cidr: 10.96.0.1/32}
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 6443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  name: scripted-controller
+  namespace: opencode
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      app: scripted-controller
+  template:
+    metadata:
+      labels:
+        app: scripted-controller
+    spec:
+      serviceAccountName: scripted-controller
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab
+          command: ["node","dist/controller.js"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: WORKER_IMAGE
+              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab
+            - name: OPENCODE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: opencode-auth
+                  key: password
+            - name: ORIGIN
+              value: tailscale
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: scripted-state

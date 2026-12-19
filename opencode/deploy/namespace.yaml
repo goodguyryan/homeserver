@@ -3,6 +3,7 @@ kind: Namespace
 metadata:
   name: opencode-workers
   annotations:
-    argocd.argoproj.io/sync-options: Prune=confirm,Delete=confirm
+    # Keep this namespace and its safety controls in the same ordered sync.
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
   labels:
     pod-security.kubernetes.io/enforce: restricted
