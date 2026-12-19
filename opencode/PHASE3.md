@@ -33,3 +33,149 @@ Proxy settings alone cannot enforce process isolation.
 - 3.6 Private Tailscale OpenCode /api/info returned 401 unauthenticated.
   Local default context is unrelated and was not used. Disposable test
   context k3d-oc-p3-61cc uses its own ignored kubeconfig.
+
+## Recovery checkpoint after 16802ac
+
+- Review branch codex/opencode-phase3 and origin both at 16802ac739e91de65fdeefcaff68c953dc664cc6.
+  Main unchanged at b1591af. No PR at the time of recovery. Untracked
+  deploy/preflight.sh was the only pending work. No live resources changed.
+- 3.2–3.3 SQLite stores queue, generations, UID, leases, dispatch, evidence
+  and simulated charges in one controller file. The deterministic handler
+  uses the Phase 2 workflow and decision scripts. Pod sessions process
+  bounded inbound HTTP. UID-preconditioned deletion signals finish.
+  An unanswered create retains capacity until observed or independently
+  resolved. The next verifier gets headroom while a developer stays alive.
+- 3.4 Local k3s network policy allowed a startup connection before later
+  probes were denied. Added a fail-closed Linux syscall filter before Node.
+  Both immediate probes using the filter failed with EPERM, including
+  outside the policy. Default deny egress, restricted Pod Security and
+  namespace-matched admission policy tested locally. A developer requesting
+  2G was denied. No live enforcement evidence.
+- 3.5 Windows npm test rebuilt and passed 34/34 in 116.45 s. Type check,
+  Prettier, diff checks, actionlint, 13 rendered resources and 17 Linux
+  image tests passed. Full 20G scenarios are simulation only.
+- Real disposable k3d, v1.31.5+k3s1. First run 79f4ca00 cancelled after
+  an ambiguous create. Fixed API request framing and handling, reconciled
+  retained reservation after independent absence check. Successful test
+  image sha256:95ac0ed23dd401e26ca3a998e5ca5c000e70b70b1c300c0c2f74d74bfa891619.
+  Task 59dcad36-fa2a-404e-9c80-417d64d433ce used five distinct UIDs, including
+  developer b9f32212-280c-4f14-9bad-ed1846e67904, tester bbd013e5-5c5f-4583-a6fe-6b5dcab81501
+  and reviewer 61d2ebc7-4878-4d99-8b7e-981e781f3d61. Accepted digest
+  6adab6b7abc87a9e90fb8ee1db2c2d1f65ca2b126c62de3beddc6b1acdfadbed.
+  Task 804acf24 used 1b86113d-47bb-4232-93c2-d55a013d4c63 three times
+  then e75ac1e2-e27a-4384-9c2f-8e3bfa98e8bc once. Two 4G test-pool tasks
+  accepted, one tester queued 9225 ms. Cancellation, zero pods, both
+  quotas at 0/20G, and identical status after a controller restart verified.
+  Ignored out/k3d/before.json holds the local traces.
+- 3.6 [GitHub Actions run](https://github.com/goodguyryan/homeserver/actions/runs/50435010842)
+  succeeded. Pulled managed-sha-16802ac739e9 from the existing package,
+  digest sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab.
+  The final image rollout to k3d was interrupted. Docker and the one-hour
+  SSH agent were stopped on resumption. Homelab SSH rejected the offered
+  key for the confirmed user. No cluster identity or Argo state verified.
+  Next reconcile the local rollout and complete the live preflight before
+  promoting static manifests into Argo's watched paths.
+
+### Published-image verification
+
+The previous apply completed. After Docker restarted, k3d retained the
+controller PVC and six prior jobs but its API endpoint changed. Updated
+only the disposable policy /32 after checking the actual endpoint.
+The published digest above ran on the controller and all five workers.
+Task 496cb54a-5d70-458e-805a-7ffb975a94f3 accepted the same candidate
+in 31.248 s with five Succeeded events. Developer 0089b908-4f2f-4f31-8407-d12e40fbf29a,
+tester 6223c0ff-8c5f-4f44-81f6-23e5b3a90796 and reviewer
+f8f5e324-5e1d-4479-85bb-dc1822064a5a queued 83, 383 and 107 ms.
+Both quota counters returned to zero. Admissions paused and test forward
+closed. Local traces in ignored out/k3d/published.json and published-watch.log.
+GitHub connector read the completed workflow but declined draft creation
+with HTTP 403. Check for an existing PR before retrying.
+
+[Draft PR 20](https://github.com/goodguyryan/homeserver/pull/20) was
+created through the signed-in GitHub interface after the connector's
+write denial. Base main, head codex/opencode-phase3. Keep it in draft
+until the authenticated homelab preflight and reviewed deployment diff.
+
+### Release preparation
+
+Local verification of the pinned ordinary v2.6.1 image with network disabled,
+a fresh home and dummy auth returned HTTP 200 for /api/info, / and /managed/.
+The latter served HTML. The managed entry is a dedicated handler on a private
+ingress prefix, not a chat message or provider plugin. deploy/render.mjs
+pins the published digest, takes two verified API addresses and writes
+only below ignored managed/out. With disposable addresses all 19 objects
+passed strict kubeconform. The only proposed change to the existing
+OpenCode file was seven added lines for the private route. No StatefulSet,
+original volume, credential or root route change. deploy/preflight.ps1
+and preflight.sh passed syntax checks. Await the authenticated target report.
+
+The independent admission race test passed after the combined suite.
+Run node --test opencode/deploy/admission.test.mjs after building managed.
+Two SQLite clients contested the last 2G across six tasks, one admission
+won, and repeated cancellation did not release twice. The live private
+health URL also challenged the browser for credentials. No credentials
+entered or ordinary conversation submitted.
+
+## Operator and recovery notes
+
+The browser action is an authenticated sibling of the hosted OpenCode UI.
+It uses the existing private host and opencode-auth reference. No prompt
+is delivered to the ordinary server. The managed runtime calls the same
+script functions directly in fresh fixture workspaces. It does not start
+the Phase 2 CLI or connect to an upstream model server. Astra and Sol
+are deterministic controller roles. Explorer and reviewer inspect input
+in memory, developer writes its own file and tester reconstructs the
+candidate and runs fixed checks on stdin. The server rechecks bytes,
+Git diff and digest and writes a local draft. A changed candidate needs
+new checks. The correction scenario injects three failed reviews.
+The queue scenario caps only its group at 4G, retires its single-shot
+developer after receipt and leaves the namespace ceiling at 20G.
+
+- Before activation, use the verified admin host. From the repository root
+  run `.\opencode\deploy\preflight.ps1`. Optional parameters are
+  `-Login`, `-IdentityFile` and `-Context`. Keep credentials local.
+  Stop if any cluster identity, version, ingress, storage, permission,
+  capacity, network plugin or GitOps check is inconclusive. Check both
+  applications for drift and pruning, including unrelated pending changes.
+- Render only with observed addresses using
+  `node opencode/deploy/render.mjs <service-IPv4> <api-endpoint-IPv4>`.
+  This assumes one stable IPv4 API backend on 6443 and a tailscale
+  namespace. Verify those assumptions and policy support before promotion.
+  Review the generated files against current main. Only the two new files
+  and one ingress prefix belong in k8s. The original workload and its
+  claim should have no changes. Keep namespace creation and controller
+  startup ordered and ensure the new PVC is protected from prune.
+- After human merge, watch the two Argo applications reach the actual
+  merged SHA. Confirm the exact image IDs, new 2Gi claim, original PVC
+  identity, private auth, existing profiles, quotas and denied connections
+  against a controlled in-cluster endpoint before enabling fixtures.
+  The dedicated controller starts paused on a fresh database. Pause
+  persists across restarts. Never enable general repository traffic.
+- Once deployed, open `/managed/` on the existing private OpenCode host.
+  Start a worker watch before submission. Select **Standard run**, choose
+  Astra effort, and click **Run fixture** with this exact request.
+
+```text
+Manage {"edits":[{"file":"greet.mjs","find":"Hello","replace":"Welcome"}]}
+```
+
+  Use **Recent tasks** and **Worker trace and checks** after reconnect.
+  A standard task shows two flash workers, developer, tester and reviewer,
+  all with separate UIDs. Check the patch, draft and digest. **Cancel**
+  fences an unfinished task. **Pause admissions** stops new work.
+  Check actual pod disappearance and quota usage independently. Failed
+  packet payloads expire after 24 hours once released. The controller
+  retains task history, accounting holds and accepted artifacts on /state.
+  Never free an unknown creation based on elapsed time. For an independently
+  resolved cancelled create with no UID or delivery, the authenticated
+  POST /managed/resolve requires paused admissions, the exact name and
+  confirmed=true. It performs another namespace list before release.
+- Rollback via human-reviewed GitOps only. Pause and drain or cancel owned
+  synthetic runs first. Remove the added ingress path and controller
+  workload, then its worker permissions and policies after verified drain.
+  Preserve namespaces, PVCs and credentials. Check ordinary private health
+  and the original volume identity again. No global prune or sync.
+- Keep all real inference blocked. Subscription-only routing, no paid
+  fallback, agreed billing timezone, authoritative CNY settlement, complete
+  shared coverage and compulsory enforcement for helpers, retries,
+  compaction, failures and cancellations are still prerequisites.
