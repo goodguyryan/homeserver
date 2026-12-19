@@ -1,0 +1,122 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scripted-controller
+  namespace: opencode
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: scripted-state
+  namespace: opencode
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: scripted-controller
+  namespace: opencode
+spec:
+  selector:
+    app: scripted-controller
+  ports:
+    - {name: http, port: 80, targetPort: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: scripted-controller
+  namespace: opencode
+spec:
+  podSelector:
+    matchLabels:
+      app: scripted-controller
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencode-workers
+          podSelector:
+            matchLabels:
+              app: scripted-worker
+      ports:
+        - {protocol: TCP, port: 8081}
+    - to:
+        - ipBlock: {cidr: API_ENDPOINT_CIDR}
+        - ipBlock: {cidr: API_SERVICE_CIDR}
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 6443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scripted-controller
+  namespace: opencode
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      app: scripted-controller
+  template:
+    metadata:
+      labels:
+        app: scripted-controller
+    spec:
+      serviceAccountName: scripted-controller
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: controller
+          image: MANAGED_IMAGE
+          command: ["node","dist/controller.js"]
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: WORKER_IMAGE
+              value: MANAGED_IMAGE
+            - name: OPENCODE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: opencode-auth
+                  key: password
+            - name: ORIGIN
+              value: tailscale
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - name: state
+              mountPath: /state
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: scripted-state

@@ -213,6 +213,8 @@ kind: Ingress
 metadata:
   name: opencode
   namespace: opencode
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
 spec:
   ingressClassName: tailscale
   tls:
@@ -221,6 +223,13 @@ spec:
   rules:
     - http:
         paths:
+          - path: /managed/
+            pathType: Prefix
+            backend:
+              service:
+                name: scripted-controller
+                port:
+                  number: 80
           - path: /
             pathType: Prefix
             backend:

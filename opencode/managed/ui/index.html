@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scripted fixture · OpenCode</title>
+    <link rel="stylesheet" href="/managed/app.css" />
+    <script src="/managed/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a href="/">← OpenCode</a><span>OFFLINE · SCRIPTED ONLY</span>
+    </header>
+    <main>
+      <h1>Managed change</h1>
+      <section>
+        <h2>Greeting fixture</h2>
+        <p>
+          Replace one literal in a disposable Git snapshot. Review the patch
+          here. No live models or project writes.
+        </p>
+        <form>
+          <label
+            >Request<textarea rows="2" required spellcheck="false">
+Manage {"edits":[{"file":"greet.mjs","find":"Hello","replace":"Welcome"}]}</textarea
+            >
+          </label>
+          <div>
+            <label
+              >Astra effort
+              <select id="effort">
+                <option>high</option>
+                <option>medium</option>
+                <option>low</option>
+              </select></label
+            >
+            <label
+              >Scenario
+              <select id="mode">
+                <option value="normal">Standard run</option>
+                <option value="corrections">Three review failures</option>
+                <option value="queue">4G test pool</option>
+              </select></label
+            >
+            <button id="send" disabled>Run fixture</button>
+          </div>
+        </form>
+      </section>
+      <div>
+        <strong id="pool">Connecting…</strong
+        ><button id="switch" disabled>Pause admissions</button>
+      </div>
+      <p role="status" id="notice"></p>
+      <h2>Recent tasks</h2>
+      <article></article>
+    </main>
+  </body>
+</html>
