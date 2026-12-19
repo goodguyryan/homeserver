@@ -7,7 +7,7 @@ import { git, hash, read, snapshot } from "./project.js";
 import { env } from "./server.js";
 import type { Work } from "./work.js";
 
-type Edit = { file: string; find: string; replace: string };
+export type Edit = { file: string; find: string; replace: string };
 const command = "check-selected";
 export function approved(paths: string[]) {
   assert(paths.length >= 1 && paths.length <= 3, "approve one to three paths");
@@ -38,7 +38,7 @@ export function approved(paths: string[]) {
   return [...paths];
 }
 
-function parseEdits(request: string, files: string[]) {
+export function parseEdits(request: string, files: string[]) {
   assert(
     request.startsWith("Manage ") && Buffer.byteLength(request) <= 3072,
     "expected a bounded Manage request",
@@ -160,6 +160,26 @@ function checkFile(dir: string, file: string, text: string) {
   }
   return true;
 }
+export function replaceLiteral(text: string, { find, replace }: Edit) {
+  assert(
+    text.includes(find) && text.indexOf(find) === text.lastIndexOf(find),
+    "require one exact match per file",
+  );
+  return text.replace(find, () => replace);
+}
+export function checkSelected(
+  dir: string,
+  requested: string,
+  files: string[],
+  expected: string[],
+) {
+  assert.equal(requested, command, "command denied");
+  const failed = files.filter((file, i) => {
+    const text = read(dir, file, files);
+    return text !== expected[i] || !checkFile(dir, file, text);
+  });
+  return { passed: !failed.length, failed };
+}
 export function repository(
   root: string,
   repo: string,
@@ -169,14 +189,7 @@ export function repository(
   const files = approved(paths),
     edits = parseEdits(request, files);
   const { revision, original, localBase } = importBlobs(root, repo, files);
-  const expected = edits.map(({ find, replace }, i) => {
-    const text = original[i];
-    assert(
-      text.includes(find) && text.indexOf(find) === text.lastIndexOf(find),
-      "require one exact match per file",
-    );
-    return text.replace(find, () => replace);
-  });
+  const expected = edits.map((e, i) => replaceLiteral(original[i], e));
   const facts = edits.map(({ file, find }, i) => ({
     cite:
       file +
@@ -199,13 +212,12 @@ export function repository(
       writeFileSync(join(dir, owner), expected[i]);
     },
     inspect: (dir, base) => snapshot(dir, base, files, localBase),
-    check(dir, requested) {
-      assert.equal(requested, command, "command denied");
-      const failed = files.filter((file, i) => {
-        const text = read(dir, file, files);
-        return text !== expected[i] || !checkFile(dir, file, text);
-      });
-      return { passed: !failed.length, failed };
+    check: (dir, requested) => checkSelected(dir, requested, files, expected),
+    integrate(dir, file, content) {
+      const i = files.indexOf(file);
+      assert(i >= 0 && content === expected[i], "unapproved candidate");
+      read(dir, file, files);
+      writeFileSync(join(dir, file), content);
     },
     review: { edits, original },
     async explore(c, count) {

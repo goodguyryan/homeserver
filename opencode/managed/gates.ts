@@ -96,12 +96,13 @@ export function record(
   r: Result,
   refs: string[],
   attempt: string,
+  slot: string = role,
 ) {
   const db = c.store;
   db.tx(() => {
     c.open();
     validate(r, c.task, attempt, String(c.current().digest), refs);
-    const w = c.worker(role);
+    const w = c.worker(slot);
     assert(w.role === role);
     const old = db.one(
       "SELECT result FROM verdicts WHERE task=? AND digest=? AND attempt=? AND role=?",

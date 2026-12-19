@@ -1,0 +1,42 @@
+name: Build scripted OpenCode workers
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/opencode-phase3]
+    paths:
+      - opencode/managed/**
+      - .github/workflows/build-managed.yml
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the versioned controller and worker
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homeserver-opencode:managed-sha-${GITHUB_SHA:0:12}"
+          docker build --platform linux/amd64 --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$image" ./opencode/managed
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Exercise the offline boundary with no external network
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            "$IMAGE" /isolate node -e 'require("node:net").connect(8080,"127.0.0.1").on("error",e=>process.exit(e.code==="EPERM"?0:1)).on("connect",()=>process.exit(1))'
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested linux/amd64 manifest
+        run: |
+          docker push --platform linux/amd64 "$IMAGE"
+          docker buildx imagetools inspect "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"

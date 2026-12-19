@@ -31,8 +31,10 @@ export class Store {
   run(sql: string, ...args: SQLInputValue[]) {
     return this.db.prepare(sql).run(...args);
   }
+  inTransaction = false;
   tx<T>(fn: () => T) {
     this.db.exec("BEGIN IMMEDIATE");
+    this.inTransaction = true;
     try {
       const x = fn();
       this.db.exec("COMMIT");
@@ -40,6 +42,8 @@ export class Store {
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
+    } finally {
+      this.inTransaction = false;
     }
   }
 }
@@ -240,7 +244,11 @@ export class Control {
     if (cached) return cached;
     if (fresh) await this.runner.followUp(w, message, text);
     const result = await this.runner.result(w, message);
-    assert(result.text.length <= 8192);
+    assert(
+      this.runner.pods
+        ? Buffer.byteLength(result.text) <= 160 * 1024
+        : result.text.length <= 8192,
+    );
     db.tx(() => {
       this.open();
       const change = db.run(

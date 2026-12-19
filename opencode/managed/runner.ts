@@ -6,6 +6,9 @@ export type Site = Awaited<ReturnType<typeof startServer>>;
 export type Worker = { id: string; role: Role; effort: string; scope?: string };
 export type Endpoint = Pick<Site, "api" | "managed">;
 export interface Runner {
+  readonly pods?: boolean;
+  readonly database?: string;
+  finish?(w: Worker): Promise<void>;
   start(w: Worker): Promise<void>;
   followUp(w: Worker, id: string, text: string): Promise<void>;
   status(w: Worker): Promise<string>;

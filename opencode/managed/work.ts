@@ -20,6 +20,7 @@ export interface Work {
   explore: (c: Control, count: number) => Promise<void>;
   instruction: (file: string) => object;
   apply: (dir: string, owner: string, change: unknown) => void;
+  integrate?: (dir: string, file: string, content: string) => void;
   inspect: Inspect;
   check: (dir: string, command: string) => ReturnType<typeof verify>;
   review: object;

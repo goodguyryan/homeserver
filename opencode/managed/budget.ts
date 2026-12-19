@@ -50,7 +50,7 @@ export class Ledger {
       "unverified route",
     );
     const db = this.store;
-    db.tx(() => {
+    const reserve = () => {
       const month = this.clock().toISOString().slice(0, 7);
       const limit = db.one("SELECT * FROM limits")!;
       assert(
@@ -65,10 +65,12 @@ export class Ledger {
         route,
         maximum,
       );
-    });
+    };
+    if (db.inTransaction) reserve();
+    else db.tx(reserve);
   }
   settle(request: string, confirmedFen: number) {
-    this.store.tx(() => {
+    const settle = () => {
       const r = this.store.one(
         "SELECT * FROM charges WHERE request=?",
         request,
@@ -88,7 +90,9 @@ export class Ledger {
         confirmedFen,
         request,
       );
-    });
+    };
+    if (this.store.inTransaction) settle();
+    else this.store.tx(settle);
   }
   unknown() {
     this.store.run("UPDATE limits SET known=0");

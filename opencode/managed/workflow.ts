@@ -60,16 +60,17 @@ export function proEligible(session: number, attempt: number, total: number) {
 }
 export async function manage(
   root: string,
-  site: Endpoint,
+  site: Endpoint | undefined,
   request: string,
   effort = "high",
-  runner: Runner = new Local(site),
+  runner: Runner = new Local(site!),
   work: Work | undefined = ports(root, request),
   rootSession?: string,
 ) {
   if (!work) return { state: "ordinary" as const };
   const { revision, files, targets, command, inspect } = work;
-  const db = new Store(join(root, "tasks.db"));
+  if (runner.pods) assert(work.integrate && command === "check-selected");
+  const db = new Store(runner.database ?? join(root, "tasks.db"));
   try {
     const c = new Control(db, runner, work.task, revision, request, effort);
     const dir = checkout(root, "candidate");
@@ -151,18 +152,27 @@ export async function manage(
       }
       const proposals = await Promise.all(
         assigned.map(async (job) => {
-          const developer = checkout(root, "work-" + job.slot);
+          const delegated = runner.pods && !direct;
           const previous = prior.get(job.file);
           const answer = await c.ask(job.slot, key + "/edit/" + job.slot, {
             action: "edit",
             file: job.file,
             ...work.instruction(job.file),
             previous,
+            ...(delegated
+              ? { original: read(join(root, "source"), job.file, files) }
+              : {}),
             number: direct ? 0 : job.number,
             attempt: job.id,
             feedback: job.feedback,
           });
           const change = JSON.parse(answer.text);
+          if (delegated) {
+            assert.deepEqual(Object.keys(change).sort(), ["content", "file"]);
+            assert.equal(change.file, job.file);
+            return { ...job, change, content: change.content as string };
+          }
+          const developer = checkout(root, "work-" + job.slot);
           work.apply(developer, job.file, change);
           return { ...job, change, content: read(developer, job.file, files) };
         }),
@@ -209,7 +219,8 @@ export async function manage(
           pick = winner;
         }
         selected.push(pick);
-        work.apply(dir, file, pick.change);
+        if (runner.pods && !direct) work.integrate!(dir, file, pick.content);
+        else work.apply(dir, file, pick.change);
         prior.set(file, pick.content);
       }
       const candidate = inspect(dir, revision);
@@ -217,18 +228,38 @@ export async function manage(
       const identity = { task: c.task, attempt, revision: candidate.digest };
       integrate(c, candidate.digest);
       const diffHash = hash(candidate.diff);
+      const tester = runner.pods && round > 1 ? "tester-" + round : "tester";
+      const reviewer =
+        runner.pods && round > 1 ? "reviewer-" + round : "reviewer";
+      if (tester !== "tester")
+        await c.authorise(tester, grant("tester", command));
       const test = JSON.parse(
         (
-          await c.ask("tester", key + "/test", {
+          await c.ask(tester, key + "/test", {
             action: "test",
             identity,
             command,
+            ...(runner.pods ? { ...work.review, ...candidate } : {}),
           })
         ).text,
       );
-      const run = runOnce(c, attempt, candidate.digest, () =>
-        work.check(dir, test.command),
-      );
+      const run = runOnce(c, attempt, candidate.digest, () => {
+        if (!runner.pods) return work.check(dir, test.command);
+        assert.deepEqual(Object.keys(test).sort(), [
+          "failed",
+          "identity",
+          "passed",
+        ]);
+        assert.deepEqual(test.identity, identity);
+        const failed: string[] = test.failed;
+        assert(
+          Array.isArray(failed) &&
+            failed.every((f) => files.includes(f)) &&
+            failed.length === new Set(failed).size,
+        );
+        assert.equal(test.passed, failed.length === 0);
+        return { passed: failed.length === 0, failed };
+      });
       const refs = [command, hash(JSON.stringify(run))];
       const tested: Result = {
         ...identity,
@@ -237,10 +268,13 @@ export async function manage(
         issues: run.failed,
         next: run.passed ? "review" : "revise",
       };
-      record(c, "tester", tested, refs, attempt);
+      record(c, "tester", tested, refs, attempt, tester);
+      await runner.finish?.(c.worker(tester));
+      if (reviewer !== "reviewer")
+        await c.authorise(reviewer, grant("reviewer", "candidate diff"));
       const review = JSON.parse(
         (
-          await c.ask("reviewer", key + "/review", {
+          await c.ask(reviewer, key + "/review", {
             action: "review",
             identity,
             round,
@@ -250,7 +284,8 @@ export async function manage(
           })
         ).text,
       ) as Result;
-      record(c, "reviewer", review, [diffHash], attempt);
+      record(c, "reviewer", review, [diffHash], attempt, reviewer);
+      await runner.finish?.(c.worker(reviewer));
       assert.equal(inspect(dir, revision).digest, candidate.digest);
       if (run.passed && review.outcome === "pass") {
         await accept(c, dir, attempt, inspect);
@@ -274,6 +309,8 @@ export async function manage(
           JSON.stringify(issues),
           job.id,
         );
+        if (!retry || job.count === 2)
+          await runner.finish?.(c.worker(job.slot));
         if (!retry) continue;
         const feedback = JSON.parse(
           (

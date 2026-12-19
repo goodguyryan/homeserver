@@ -1,0 +1,74 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: opencode-scripted-workers
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: dedicated-namespace
+      expression: "request.namespace == 'opencode-workers'"
+  variables:
+    - name: s
+      expression: object.spec
+    - name: c
+      expression: object.spec.containers[0]
+  validations:
+    - expression: >-
+        request.userInfo.username == 'system:serviceaccount:opencode:scripted-controller' &&
+        variables.s.serviceAccountName == 'scripted-worker' &&
+        variables.s.automountServiceAccountToken == false &&
+        variables.s.enableServiceLinks == false &&
+        variables.s.restartPolicy == 'Never' &&
+        variables.s.activeDeadlineSeconds == 300 &&
+        !has(variables.s.runtimeClassName) && !has(variables.s.imagePullSecrets) &&
+        !has(variables.s.hostAliases) && !has(variables.s.overhead) &&
+        !has(variables.s.hostNetwork) && !has(variables.s.hostPID) && !has(variables.s.hostIPC) &&
+        !has(variables.s.initContainers) && !has(variables.s.ephemeralContainers) &&
+        variables.s.containers.size() == 1 &&
+        variables.s.volumes.size() == 1 && has(variables.s.volumes[0].emptyDir) &&
+        variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
+      message: Only the managed dispatcher and disposable template are permitted
+    - expression: >-
+        variables.c.image == 'MANAGED_IMAGE' &&
+        variables.c.command == ['/isolate','node','dist/worker.js'] &&
+        !has(variables.c.args) && !has(variables.c.lifecycle) &&
+        !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
+        !has(variables.c.workingDir) &&
+        !has(variables.c.env[1].valueFrom) && !has(variables.c.env[2].valueFrom) &&
+        !has(variables.c.livenessProbe) && !has(variables.c.startupProbe) &&
+        !has(variables.c.readinessProbe) &&
+        variables.c.volumeMounts.size() == 1 && variables.c.volumeMounts[0].mountPath == '/work' &&
+        !has(variables.c.envFrom) && variables.c.env.size() == 3 &&
+        variables.c.env[0].name == 'POD_UID' && variables.c.env[0].valueFrom.fieldRef.fieldPath == 'metadata.uid' &&
+        variables.c.env[1].name == 'GENERATION' && variables.c.env[1].value == object.metadata.labels['generation'] &&
+        variables.c.env[2].name == 'ROLE' && variables.c.env[2].value in ['flash','developer','reviewer','tester'] &&
+        variables.c.securityContext.readOnlyRootFilesystem &&
+        variables.c.securityContext.allowPrivilegeEscalation == false &&
+        variables.s.securityContext.runAsUser == 1000 &&
+        variables.s.securityContext.seccompProfile.type == 'RuntimeDefault'
+      message: Invalid worker image or runtime
+    - expression: >-
+        variables.c.resources.requests == variables.c.resources.limits &&
+        variables.c.resources.requests.size() == 3 &&
+        variables.c.resources.requests['memory'] == (variables.c.env[2].value == 'developer' ? '4G' : '2G') &&
+        variables.c.resources.requests['cpu'] in ['250m','500m','1'] &&
+        variables.c.resources.requests['ephemeral-storage'] in ['128Mi','256Mi','512Mi']
+      message: Invalid worker profile
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: opencode-scripted-workers
+spec:
+  policyName: opencode-scripted-workers
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: opencode-workers

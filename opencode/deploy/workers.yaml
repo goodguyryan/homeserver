@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scripted-worker
+  namespace: opencode-workers
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: worker-pool
+  namespace: opencode-workers
+spec:
+  hard:
+    requests.memory: 20G
+    limits.memory: 20G
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: private-workers
+  namespace: opencode-workers
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opencode
+          podSelector:
+            matchLabels:
+              app: scripted-controller
+      ports:
+        - { protocol: TCP, port: 8081 }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dispatch
+  namespace: opencode-workers
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dispatch
+  namespace: opencode-workers
+subjects:
+  - kind: ServiceAccount
+    name: scripted-controller
+    namespace: opencode
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dispatch

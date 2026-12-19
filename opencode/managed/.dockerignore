@@ -1,0 +1,7 @@
+*
+!*.ts
+!isolate.c
+!package*.json
+!tsconfig.json
+!ui/
+!ui/*
