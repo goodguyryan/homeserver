@@ -124,7 +124,6 @@ test("Flash sends once through the gate, retains holds after refusal, records us
   s.provision({
     zone: "Asia/Singapore",
     period: month(now, "Asia/Singapore"),
-    externalFen: 0,
     validUntil: now + 60000,
     evidence: "offline",
     isolated: true,

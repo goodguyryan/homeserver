@@ -206,7 +206,9 @@ async function refreshLive() {
       b.period + " SGT",
       "Managed and benchmark charges " + money(b.actual),
       "Holds " + money(b.held),
-      "Monthly headroom " + money(b.headroom),
+      b.flashMonthlyLimitFen === null
+        ? "DeepSeek Flash · No monthly spending cap"
+        : "Flash monthly limit " + money(b.flashMonthlyLimitFen ?? null),
       b.reason,
     ]
       .filter(Boolean)

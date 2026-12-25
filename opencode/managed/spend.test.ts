@@ -23,7 +23,6 @@ const start = Date.parse("2026-12-31T15:59:30Z"),
 const f: Funding = {
   zone: "Asia/Singapore",
   period: "2026-12",
-  externalFen: 9900,
   validUntil: end,
   evidence: "offline",
   isolated: true,
@@ -72,10 +71,8 @@ if (!isMainThread) {
   if (Atomics.add(barrier, 0, 1) === 0) Atomics.wait(barrier, 0, 1, 5000);
   else Atomics.notify(barrier, 0);
   try {
-    await s.dispatch(
-      { ...i, id: workerData.run, run: workerData.run },
-      route,
-      async () => parentPort!.postMessage("sent"),
+    await s.dispatch({ ...i, id: workerData.id }, route, async () =>
+      parentPort!.postMessage("sent"),
     );
   } catch (e) {
     assert.match(String(e), /limit/);
@@ -83,20 +80,19 @@ if (!isMainThread) {
   }
   s.db.db.close();
 } else {
-  test("100 fen left, two concurrent 75 fen requests across managed and benchmark", async (t) => {
+  test("two concurrent Flash requests respect an explicit 100 fen run cap", async (t) => {
     const path = join(home(), "gate.db"),
       s = new Double(new Store(path), () => start);
     t.after(() => s.db.db.close());
     s.provision(f);
     s.approve(a);
-    s.approve({ ...a, kind: "benchmark", id: "bench" });
     const barrier = new SharedArrayBuffer(4);
     const results = await Promise.all(
       ["run", "bench"].map(
-        (run) =>
+        (id) =>
           new Promise((resolve, reject) => {
             const w = new Worker(new URL(import.meta.url), {
-              workerData: { path, run, barrier },
+              workerData: { path, id, barrier },
             });
             w.once("message", resolve).once("error", reject);
           }),
@@ -107,9 +103,54 @@ if (!isMainThread) {
       period: "2026-12",
       actual: 0,
       held: 75,
-      headroom: 25,
-      reason: "Insufficient headroom",
+      flashMonthlyLimitFen: null,
+      reason: null,
     });
+  });
+  test("uncapped Flash tracks charges and holds past 100 CNY across managed and benchmark runs", async (t) => {
+    const s = new Spend(new Store(":memory:"), () => start);
+    t.after(() => s.db.db.close());
+    s.provision(f);
+    const send = async () => true;
+    s.approve({ ...a, fen: null, calls: 52 });
+    for (let n = 0; n < 51; n++) {
+      const id = "paid-" + n;
+      await s.dispatch({ ...i, id }, route, send);
+      s.settle(id, 200, "receipt-" + n);
+    }
+    await s.dispatch(i, route, send);
+    assert.throws(
+      () => s.dispatch({ ...i, id: "extra" }, route, send),
+      /limit/,
+    );
+    s.approve({ ...a, kind: "benchmark", id: "bench", fen: null });
+    await s.dispatch({ ...i, run: "bench", id: "trial" }, route, send);
+    assert.deepEqual(s.status(), {
+      period: "2026-12",
+      actual: 10200,
+      held: 426,
+      flashMonthlyLimitFen: null,
+      reason: null,
+    });
+    s.cancel("bench");
+    assert.throws(() =>
+      s.dispatch({ ...i, run: "bench", id: "cancelled" }, route, send),
+    );
+    assert.equal(s.status().held, 426);
+  });
+  test("missing or malformed caps cannot turn into unlimited Flash grants", async (t) => {
+    const s = new Spend(new Store(":memory:"), () => start);
+    t.after(() => s.db.db.close());
+    s.provision(f);
+    for (const fen of [undefined, -1, NaN, Infinity, 1.5, "0"]) {
+      assert.throws(() => s.approve({ ...a, fen } as Allowance));
+    }
+    s.approve({ ...a, fen: 0 });
+    const send = async () => true;
+    assert.throws(() => s.dispatch(i, route, send), /limit/);
+    s.approve({ ...a, id: "large", fen: 12000 });
+    await s.dispatch({ ...i, run: "large" }, route, send);
+    assert.equal(s.status().held, 213);
   });
   test("round up, reject unknown funding, drift, helpers, unverified transports and expired prices", (t) => {
     let now = start,
@@ -124,12 +165,12 @@ if (!isMainThread) {
     assert.throws(() => s.dispatch(i, route, send));
     for (const bad of [
       { miss: NaN },
-      { externalFen: undefined },
+      { evidence: "" },
       { isolated: false },
       { priceUntil: start },
     ])
       assert.throws(() => s.provision({ ...f, ...bad } as Funding));
-    s.provision({ ...f, externalFen: 0, priceUntil: start + 100 });
+    s.provision({ ...f, priceUntil: start + 100 });
     for (const drift of [
       {},
       { entitled: false },
@@ -178,20 +219,20 @@ if (!isMainThread) {
     const send = async () => true;
     assert.throws(() => s.dispatch(i, route, send));
     now += 31000;
-    assert.equal(s.status().headroom, null);
+    assert.equal(s.status().reason, "Funding unverified");
     assert.equal(s.status().held, 75);
     assert.equal(month(now, f.zone), "2027-01");
     assert.throws(() => s.dispatch({ ...i, id: "new" }, route, send));
     s.stop("paused");
     s.provision({ ...f, period: "2027-01" });
-    s.approve({ ...a, id: "second" });
-    assert.throws(() =>
-      s.dispatch({ ...i, id: "new", run: "second" }, route, send),
-    );
+    s.approve({ ...a, id: "second", fen: null });
+    await s.dispatch({ ...i, id: "new", run: "second" }, route, send);
+    assert.equal(s.status().held, 150);
     s.cancel(a.id);
     s.settle(i.id, 12, "receipt");
     s.settle(i.id, 12, "receipt");
-    assert.equal(s.status().headroom, 88);
+    assert.equal(s.status().actual, 12);
+    assert.equal(s.status().held, 75);
     const usage = { input: 21, output: 4, providerID: "late" };
     s.observe(i.id, usage);
     s.observe(i.id, usage);
@@ -202,7 +243,7 @@ if (!isMainThread) {
     assert.throws(() => s.observe(i.id, { ...usage, output: 5 }));
     assert.deepEqual(s.totals(a.id), { calls: 1, actual: 12, held: 0 });
     assert.throws(() => s.dispatch({ ...i, id: "new" }, route, send));
-    await s.dispatch({ ...i, id: "new", run: "second" }, route, send);
+    await s.dispatch({ ...i, id: "later", run: "second" }, route, send);
     assert.throws(() => s.settle(i.id, 13, "receipt"));
     assert.throws(() => s.provision(f));
   });
@@ -210,7 +251,7 @@ if (!isMainThread) {
     let now = start;
     const s = new Double(new Store(":memory:"), () => now);
     t.after(() => s.db.db.close());
-    s.provision({ ...f, externalFen: 0 });
+    s.provision(f);
     s.approve(a);
     const send = async () => true;
     await s.dispatch(i, route, send);
@@ -220,7 +261,7 @@ if (!isMainThread) {
     assert.throws(() => s.dispatch(i, route, send));
     s.stop("paused");
     assert.throws(() => s.dispatch(next, route, send));
-    s.provision({ ...f, externalFen: 0 });
+    s.provision(f);
     await s.dispatch(next, route, send);
     s.settle("next", 0, "free");
     assert.throws(() => s.dispatch({ ...i, id: "third" }, route, send));
