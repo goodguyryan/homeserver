@@ -1,6 +1,14 @@
 # Managed OpenCode Phase 4
 
-**25 December 2026 · [PR 21](https://github.com/goodguyryan/homeserver/pull/21) merged and synced. Live admissions paused.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
+**25 December 2026 · [PR 22](https://github.com/goodguyryan/homeserver/pull/22) follows [PR 21](https://github.com/goodguyryan/homeserver/pull/21). Live admissions paused.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
+
+## PR 22 release candidate
+
+The [managed image build](https://github.com/goodguyryan/homeserver/actions/runs/51768889069) used source `1ae621937b94c691a7f3e661472c815681e57e80`. GHCR confirmed the source and revision labels, linux/amd64 platform and user 1000:1000. The image passed 28 offline container tests, the outbound denial check and three isolated synthetic project cases.
+
+The controller, worker and admission policy pin `sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82`. The renderer and isolation probe use the same digest. Both rendered manifests matched. The only watched changes from PR 21 are the three managed image pins. For rollback, restore all three to `sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851` through a reviewed GitOps revert, preserving both claims and the ledger.
+
+Keep both admission switches paused and the pool drained for rollout. After human merge, verify Argo sync, runtime digests and health against the merge revision before running the isolation probe and scripted regression. PR 21's cluster evidence below applies only to its image.
 
 ## Pre-merge revisions and checks
 
@@ -49,9 +57,9 @@ The repeat regression passed 45/45 plus 1/1 admission and the scripted demo. The
 The CI worker subset passed 25/25 locally with NODE_ENV=production. No container build was performed. Offline observations cover all three cases in each arm. Both single-model doubles passed 3/3 in three attempts each. Hybrid passed 3/3 in four attempts with the injected failure and a sampled peak of 8G simulated allocation. No live measurement or conclusion about model quality follows from these results. Keep live calls disabled.
 
 
-## Review release
+## PR 21 release history
 
-The controller, worker image and admission policy in this draft use the same [verified build](https://github.com/goodguyryan/homeserver/actions/runs/51760237840) from 9a3be0772043562f5b72b782abbdf20726d82bd2. GHCR reports linux/amd64, user 1000:1000 and the matching source revision.
+The controller, worker image and admission policy in PR 21 used the same [verified build](https://github.com/goodguyryan/homeserver/actions/runs/51760237840) from 9a3be0772043562f5b72b782abbdf20726d82bd2. GHCR reported linux/amd64, user 1000:1000 and the matching source revision.
 
 - Candidate digest is sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851.
 - Last verified deployed digest is sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab. Restore all three references together for a reviewed rollback. Retain all ledger tables and claims.
