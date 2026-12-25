@@ -475,7 +475,6 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       desk.spend.provision({
         zone,
         period: month(now, zone),
-        externalFen: 0,
         validUntil: end,
         evidence: "double",
         isolated: true,
@@ -795,7 +794,6 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   desk.spend.provision({
     zone,
     period: month(now, zone),
-    externalFen: 0,
     validUntil: end,
     evidence: "offline",
     isolated: true,

@@ -39,13 +39,14 @@ export type Allowance = {
   start: number;
   end: number;
   calls: number;
-  fen: number;
+  // Explicit null permits Flash without a monetary cap. Numeric grants retain
+  // their exact ceiling, including zero. Missing amounts are never unlimited.
+  fen: number | null;
   approval: string;
 };
 export type Funding = {
   zone: string;
   period: string;
-  externalFen: number;
   validUntil: number;
   evidence: string;
   isolated: boolean;
@@ -95,7 +96,6 @@ export class Spend {
           f.isolated === true &&
           f.evidence.trim(),
       );
-      integer(f.externalFen, 10000);
       assert(
         integer(f.validUntil) > this.clock() &&
           integer(f.priceUntil) > this.clock() &&
@@ -118,7 +118,7 @@ export class Spend {
         ["low", "medium", "high"].includes(a.effort),
     );
     assert(integer(a.start) < integer(a.end) && integer(a.calls, 1000) > 0);
-    integer(a.fen, 9999);
+    if (a.fen !== null) integer(a.fen);
     this.db.run(
       "INSERT INTO allowances(id,policy) VALUES(?,?)",
       a.id,
@@ -134,8 +134,7 @@ export class Spend {
   cancel(run: string) {
     this.db.run("UPDATE allowances SET cancelled=1 WHERE id=?", run);
   }
-  // Read the same conservative exposure used at dispatch. Unknown external
-  // consumption must never be shown as spendable headroom.
+  // SGT is the reporting period. The provider balance is not measured here.
   status(now = this.clock()) {
     const period = month(now, "Asia/Singapore");
     const policy = this.db.one("SELECT state,funding FROM inference_policy")!;
@@ -157,9 +156,6 @@ export class Spend {
       funding.validUntil > now &&
       funding.isolated === true &&
       funding.currency === "CNY";
-    const headroom = reconciled
-      ? Math.max(0, 10000 - funding.externalFen - actual - held)
-      : null;
     const reason =
       policy.state === "disabled"
         ? "Emergency disable"
@@ -169,10 +165,8 @@ export class Spend {
             ? "Pricing expired"
             : policy.state !== "ready"
               ? "Paused"
-              : headroom! < this.maximum(funding)
-                ? "Insufficient headroom"
-                : null;
-    return { period, actual, held, headroom, reason };
+              : null;
+    return { period, actual, held, flashMonthlyLimitFen: null, reason };
   }
   active(id: string) {
     const row = this.db.one(
@@ -183,11 +177,7 @@ export class Spend {
     const a: Allowance = JSON.parse(String(row.policy)),
       now = this.clock();
     const { reason } = this.status(now);
-    return (
-      a.start <= now &&
-      now < a.end &&
-      (!reason || reason === "Insufficient headroom")
-    );
+    return a.start <= now && now < a.end && !reason;
   }
   totals(run: string) {
     const r = this.db.one(
@@ -269,12 +259,10 @@ export class Spend {
       // Reserve full context at cache-miss peak. No tokenizer estimate or cache discount.
       const held = integer(this.maximum(f));
       const r = this.totals(i.run);
-      const { headroom } = this.status(now);
+      assert(!this.status(now).reason, "inactive funding");
       assert(
         r.calls < a.calls &&
-          r.actual + r.held + held <= a.fen &&
-          headroom !== null &&
-          held <= headroom,
+          (a.fen === null || held <= integer(a.fen) - r.actual - r.held),
         "limit",
       );
       this.db.run(
