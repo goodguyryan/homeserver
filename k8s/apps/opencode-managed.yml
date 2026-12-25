@@ -118,7 +118,7 @@ spec:
         variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
       message: Only the managed dispatcher and disposable template are permitted
     - expression: >-
-        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab' &&
+        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851' &&
         variables.c.command == ['/isolate','node','dist/worker.js'] &&
         !has(variables.c.args) && !has(variables.c.lifecycle) &&
         !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
@@ -257,7 +257,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851
           command: ["node","dist/controller.js"]
           securityContext:
             readOnlyRootFilesystem: true
@@ -266,7 +266,7 @@ spec:
               drop: [ALL]
           env:
             - name: WORKER_IMAGE
-              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab
+              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851
             - name: OPENCODE_PASSWORD
               valueFrom:
                 secretKeyRef:
