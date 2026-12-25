@@ -17,3 +17,6 @@ ansible_inventory.tf
 
 #Ansible
 inventory.yml
+
+# Local OpenCode operational records
+/opencode/.private/

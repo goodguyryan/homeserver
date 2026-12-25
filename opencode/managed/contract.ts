@@ -5,6 +5,7 @@ import { replaceLiteral } from "./repository.js";
 import { validate } from "./gates.js";
 import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
+import { workspace, digest } from "./candidate.js";
 
 export type Binding = {
   version: 1;
@@ -61,6 +62,37 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
   );
   const p = JSON.parse(a.prompt.slice(3)),
     v = JSON.parse(r.text);
+  if (p.action === "workspace") {
+    assert.deepEqual(v.identity, p.identity);
+    assert.equal(p.identity.task, a.binding.task);
+    assert.equal(p.identity.attempt, a.binding.attempt);
+    assert.equal(p.identity.revision, digest(a.binding.base, p.files));
+    switch (a.binding.role) {
+      case "flash":
+        assert.deepEqual(v.files, p.files);
+        break;
+      case "developer":
+        assert(
+          typeof v.patch === "string" &&
+            v.patch &&
+            Buffer.byteLength(v.patch) <= 65536,
+        );
+        break;
+      case "tester":
+        assert(
+          typeof v.passed === "boolean" &&
+            (!v.passed || v.exit === 0) &&
+            /^[a-f0-9]{64}$/.test(v.logHash),
+        );
+        break;
+      case "reviewer":
+        assert.equal(v.patchHash, hash(p.patch));
+        break;
+      default:
+        throw Error("unassigned role");
+    }
+    return;
+  }
   switch (a.binding.role) {
     case "developer":
       assert.deepEqual(Object.keys(v).sort(), ["content", "file"]);
@@ -116,6 +148,7 @@ export class Session {
     readonly uid: string,
     readonly generation: string,
     readonly role: string,
+    private readonly projects = false,
   ) {}
   run(a: Assignment) {
     const { binding: b, prompt, badReviews } = a;
@@ -142,6 +175,22 @@ export class Session {
       assert(b.sequence === this.active.sequence + 1);
     } else assert(b.sequence === 1);
     this.active = b;
+    const packet = JSON.parse(prompt.slice(3));
+    if (packet.action === "workspace") {
+      assert(
+        this.projects &&
+          prompt.startsWith("P2:") &&
+          packet.identity.task === b.task &&
+          packet.identity.attempt === b.attempt,
+      );
+      const text = JSON.stringify(workspace(this.dir, b.role, b.base, packet));
+      return (this.result = Promise.resolve({
+        binding: b,
+        status: "done",
+        output: hash(text),
+        text,
+      }));
+    }
     return (this.result = operate(this.dir, b.role, b.base, prompt, {
       badReviews,
     }).then((text) => ({

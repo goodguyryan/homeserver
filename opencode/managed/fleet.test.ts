@@ -84,6 +84,7 @@ test("one backfill, final slot contention and dependency headroom", () => {
   assert.throws(() => demand([item(3)]));
 });
 class Fake implements Cluster {
+  projects = false;
   pods = new Map<string, Pod>();
   sessions = new Map<string, Session>();
   seen = new Map<string, { a: Assignment; r: Receipt }>();
@@ -106,7 +107,10 @@ class Fake implements Cluster {
         podIP: "127.0.0.1",
       },
     });
-    this.sessions.set(uid, new Session(home(), uid, l.generation, l.role));
+    this.sessions.set(
+      uid,
+      new Session(home(), uid, l.generation, l.role, this.projects),
+    );
     if (this.ambiguous) {
       this.ambiguous = false;
       throw Error("connection lost");
@@ -281,4 +285,274 @@ for (const fault of ["budget", "grant", "transport", "lost", "expiry"]) {
     await wait(200);
     fleet.ledger.close();
   });
+}
+
+import {
+  synthetic,
+  objectives,
+  type Case,
+  type Tree,
+  workspace,
+  digest,
+} from "./candidate.js";
+import { Desk, scope } from "./desk.js";
+import { month } from "./spend.js";
+import { mediated, FlashSender } from "./inference.js";
+import type { Runner } from "./runner.js";
+import { git } from "./project.js";
+import { Local } from "./runner.js";
+import { startServer, model } from "./server.js";
+import { packet } from "./script.js";
+
+function solution(files: Tree, scenario: Case, defect: boolean) {
+  const next = { ...files };
+  if (scenario === "bug") {
+    next["loader.mjs"] =
+      'export const label = "Service"\nexport function port(env, config) { const x = env ?? config ?? 8080; if(!/^[0-9]+$/.test(String(x)) || +x < ' +
+      (defect ? "0" : "1") +
+      ' || +x > 65535) throw Error("Invalid port"); return +x }\n';
+  } else {
+    next["loader.mjs"] = next["loader.mjs"].replace("Service", "Gateway");
+    if (scenario === "multi")
+      for (const file of Object.keys(next))
+        next[file] = next[file]
+          .replace("Service", "Gateway")
+          .replace("8080", "8081");
+  }
+  return next;
+}
+for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
+  test(
+    "offline managed project, correction, replay and reconnect: " + scenario,
+    async (t) => {
+      const { api, fleet, root } = await setup();
+      t.after(() => fleet.ledger.close());
+      api.projects = true;
+      const { profile, path } = synthetic(root);
+      const req = {
+        id: randomUUID(),
+        repo: profile.repo,
+        base: profile.base,
+        objective: objectives[scenario],
+        effort: "medium" as const,
+        criteria: "Preserve overrides",
+      };
+      const turns = new Map<string, string>(),
+        marker = "private-report-" + randomUUID();
+      let sol = 0,
+        attempts = 0;
+      const sessions: Runner = {
+        start: async () => {},
+        status: async () => "ready",
+        cancel: async () => {},
+        cleanup: async () => {},
+        followUp: async (w, id, text) => {
+          if (w.role === "astra") assert(!text.includes(marker));
+          turns.set(id, text);
+        },
+        result: async (w, id) => {
+          const p = JSON.parse(turns.get(id)!.slice(3));
+          if (w.role === "sol") {
+            if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
+            return {
+              id: randomUUID(),
+              text: JSON.stringify({
+                summary: "Check boundaries",
+                disagreement: "none",
+                citations: p.refs,
+              }),
+            };
+          }
+          assert.equal(w.role, "astra");
+          assert.equal(w.effort, req.effort);
+          return {
+            id: randomUUID(),
+            text: JSON.stringify(
+              p.action === "plan"
+                ? {
+                    criteria: req.criteria,
+                    investigations: ["Inspect inputs", "Inspect defaults"],
+                  }
+                : { approve: p.payload },
+            ),
+          };
+        },
+      };
+      async function flash(text: string) {
+        const p = JSON.parse(text.slice(3));
+        const reply = (v: object) => ({
+          id: randomUUID(),
+          text: JSON.stringify(v),
+        });
+        if (p.action === "investigate")
+          return reply({
+            file: "loader.mjs",
+            quote: "export",
+            finding: marker,
+            identity: p.identity,
+          });
+        if (p.action === "implement")
+          return reply({
+            binding: p.binding,
+            files: solution(profile.files, scenario, !attempts++),
+          });
+        assert.equal(p.action, "assess");
+        const pass = p.check ? p.check.passed : true;
+        return reply({
+          ...p.identity,
+          evidence: p.evidence,
+          outcome: pass ? "pass" : "fail",
+          issues: pass ? [] : ["invalid zero"],
+          next: "Review",
+        });
+      }
+      let principals = sessions;
+      if (scenario === "trivial" && process.env.NODE_ENV !== "production") {
+        const site = await startServer(home(), (b) => {
+          const p = packet(b);
+          if (b.model === model("astra").id) {
+            assert(!JSON.stringify(b).includes(marker));
+            assert.equal(b.reasoning?.effort, "medium");
+            if (p.action === "plan")
+              return JSON.stringify({
+                criteria: req.criteria,
+                investigations: ["Inputs", "Defaults"],
+              });
+            assert.equal(p.action, "decide");
+            return JSON.stringify({ approve: p.payload });
+          }
+          assert.equal(b.model, model("sol").id);
+          assert.equal(p.action, "consolidate");
+          if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
+          return JSON.stringify({
+            summary: "Check boundaries",
+            disagreement: "none",
+            citations: p.refs,
+          });
+        });
+        t.after(site.close);
+        principals = new Local(site);
+      }
+      const desk: Desk = new Desk(fleet, [
+        {
+          profile,
+          scenario,
+          runner: () => {
+            const sender = new FlashSender(
+              desk.spend,
+              () => "offline",
+              async (_url, init) => {
+                const response = await flash(
+                  JSON.parse(String(init?.body)).messages[1].content,
+                );
+                return Response.json({
+                  model: "deepseek-flash",
+                  id: response.id,
+                  usage: { prompt_tokens: 12, completion_tokens: 5 },
+                  choices: [
+                    {
+                      finish_reason: "stop",
+                      message: { role: "assistant", content: response.text },
+                    },
+                  ],
+                });
+              },
+            );
+            return mediated(
+              principals,
+              fleet.runner(),
+              sender.managed.bind(sender),
+            );
+          },
+        },
+      ]);
+      assert.throws(() => desk.submit(req));
+      const now = Date.now(),
+        zone = "Asia/Singapore",
+        end = now + 180000;
+      desk.spend.provision({
+        zone,
+        period: month(now, zone),
+        externalFen: 0,
+        validUntil: end,
+        evidence: "double",
+        isolated: true,
+        currency: "CNY",
+        miss: 200,
+        generated: 800,
+        priceUntil: end,
+      });
+      desk.spend.approve({
+        id: req.id,
+        kind: "managed",
+        scope: scope(req, profile),
+        effort: req.effort,
+        start: now,
+        end,
+        calls: 50,
+        fen: 2000,
+        approval: "offline",
+      });
+      assert.throws(() => desk.submit({ ...req, objective: "different" }));
+      assert.equal(desk.submit(req), req.id);
+      assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
+      const app = new Hosted(root, fleet, desk);
+      for (let n = 0; n < 4000; n++) {
+        await app.tick();
+        await wait(12);
+        const job = desk.status().jobs[0];
+        if (
+          !["queued", "running"].includes(String(job.state)) &&
+          !api.pods.size
+        )
+          break;
+      }
+      const j = desk.status().jobs[0];
+      assert.equal(j.state, "accepted", JSON.stringify(j));
+      assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);
+      assert.equal(j.money.held, 213 * (2 + 3 * attempts));
+      if (scenario === "bug") assert.equal(j.checks[0].passed, 0);
+      assert.equal(j.workers.filter((w) => w.role === "developer").length, 1);
+      assert.equal(j.workers.filter((w) => w.role === "flash").length, 2);
+      assert.equal(
+        j.workers.filter((w) => w.role === "reviewer").length,
+        attempts,
+      );
+      assert(
+        j.result.patch.includes("loader.mjs") &&
+          j.result.draft.includes(j.result.revision),
+      );
+      assert.equal(api.pods.size, 0);
+      assert.equal(fleet.ledger.exposure(), 0);
+      assert.deepEqual(new Desk(fleet).status().jobs[0], j);
+      // Single-model control arms only see scoped bytes and never receive a Control.
+      for (const arm of ["astra-only", "flash-only"]) {
+        const files = solution(profile.files, scenario, false),
+          identity = {
+            task: arm,
+            attempt: arm,
+            revision: digest(profile.base, files),
+          };
+        const packet = {
+          action: "workspace" as const,
+          original: profile.files,
+          files,
+          identity,
+        };
+        const change = workspace(home(), "developer", profile.base, packet);
+        assert("patch" in change);
+        const test = workspace(home(), "tester", profile.base, {
+          ...packet,
+          patch: change.patch,
+          test: profile.test,
+          check: profile.check,
+          scenario,
+        });
+        assert("passed" in test && test.passed);
+        assert.equal(identity.revision, j.result.revision);
+      }
+      assert.equal(git(path, "rev-parse", "HEAD").trim(), profile.base);
+      assert.equal(git(path, "status", "--porcelain"), "");
+    },
+  );
 }

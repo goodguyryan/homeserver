@@ -151,6 +151,26 @@ export class Fleet {
     const prompt = String(t.prompt),
       p = JSON.parse(prompt.slice(3));
     let attempt = message;
+    if (p.action === "workspace") {
+      assert(p.identity.task === w.task);
+      attempt = p.identity.attempt;
+      if (w.role === "flash")
+        assert(w.scope === "blob:" + hash(JSON.stringify(p.files)));
+      else {
+        assert(
+          this.db.one(
+            "SELECT 1 FROM attempts WHERE task=? AND id=? AND state='active' AND (?!='developer' OR worker=?)",
+            w.task,
+            attempt,
+            w.role,
+            session,
+          ),
+        );
+        assert.equal(w.digest, p.identity.revision);
+        if (w.role !== "developer") assert.equal(w.scope, w.digest);
+      }
+      return { w, prompt, attempt };
+    }
     if (w.role === "developer") {
       assert(
         p.action === "edit" && JSON.parse(String(w.scope)).file === p.file,
@@ -258,7 +278,8 @@ export class Fleet {
       badReviews,
     };
     assert(Buffer.byteLength(JSON.stringify(a)) <= limit);
-    this.ledger.reserve(message, routeFor(model(l.role).id), 2);
+    if (JSON.parse(prompt.slice(3)).action !== "workspace")
+      this.ledger.reserve(message, routeFor(model(l.role).id), 2);
     this.db.run(
       "INSERT INTO deliveries(dispatch,session,sequence,assignment) VALUES(?,?,?,?)",
       message,
@@ -460,7 +481,8 @@ export class Fleet {
         this.clock(),
         b.dispatch,
       );
-      this.ledger.settle(b.dispatch, 1);
+      if (JSON.parse(a.prompt.slice(3)).action !== "workspace")
+        this.ledger.settle(b.dispatch, 1);
       if (l.role === "flash" || (l.trial && l.role === "developer"))
         this.finish(l.session);
     });

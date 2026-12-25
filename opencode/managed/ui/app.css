@@ -1,6 +1,29 @@
 * {
   box-sizing: border-box;
 }
+[hidden] {
+  display: none !important;
+}
+#fixture {
+  display: block;
+}
+#development {
+  padding: 0;
+}
+#profile {
+  max-width: min(560px, 75vw);
+}
+button[aria-pressed] {
+  margin: 0;
+}
+button[aria-pressed="true"],
+#submitLive {
+  background: #14634f;
+  color: white;
+}
+#kill {
+  color: #932c23;
+}
 body {
   margin: 0 auto;
   padding: 24px;

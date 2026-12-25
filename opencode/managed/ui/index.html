@@ -3,56 +3,118 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Scripted fixture · OpenCode</title>
+    <title>Managed development · OpenCode</title>
     <link rel="stylesheet" href="/managed/app.css" />
     <script src="/managed/app.js" defer></script>
   </head>
   <body>
-    <header>
-      <a href="/">← OpenCode</a><span>OFFLINE · SCRIPTED ONLY</span>
-    </header>
+    <header><a href="/">← OpenCode</a><span>PRIVATE · MANAGED</span></header>
     <main>
       <h1>Managed change</h1>
-      <section>
-        <h2>Greeting fixture</h2>
-        <p>
-          Replace one literal in a disposable Git snapshot. Review the patch
-          here. No live models or project writes.
-        </p>
-        <form>
-          <label
-            >Request<textarea rows="2" required spellcheck="false">
-Manage {"edits":[{"file":"greet.mjs","find":"Hello","replace":"Welcome"}]}</textarea
-            >
-          </label>
-          <div>
-            <label
-              >Astra effort
-              <select id="effort">
-                <option>high</option>
-                <option>medium</option>
-                <option>low</option>
-              </select></label
-            >
-            <label
-              >Scenario
-              <select id="mode">
-                <option value="normal">Standard run</option>
-                <option value="corrections">Three review failures</option>
-                <option value="queue">4G test pool</option>
-              </select></label
-            >
-            <button id="send" disabled>Run fixture</button>
-          </div>
-        </form>
-      </section>
       <div>
-        <strong id="pool">Connecting…</strong
-        ><button id="switch" disabled>Pause admissions</button>
+        <button type="button" id="liveTab" aria-pressed="false">
+          Development
+        </button>
+        <button type="button" id="fixtureTab" aria-pressed="true">
+          Scripted fixture
+        </button>
       </div>
-      <p role="status" id="notice"></p>
-      <h2>Recent tasks</h2>
-      <article></article>
+      <section id="development" hidden>
+        <section>
+          <span id="availability">Live admissions paused</span>
+          <h2>Request a change</h2>
+          <form id="request">
+            <div>
+              <label
+                >Approved repository and revision
+                <select id="profile" required></select
+              ></label>
+              <label
+                >Astra effort
+                <select id="reasoning" required>
+                  <option value="">Choose effort</option>
+                  <option>low</option>
+                  <option>medium</option>
+                  <option>high</option>
+                </select></label
+              >
+            </div>
+            <p id="scope"></p>
+            <label
+              >Objective<textarea
+                id="objective"
+                required
+                maxlength="1500"
+                rows="3"
+                placeholder="Describe the behavior you want"
+              ></textarea>
+            </label>
+            <label
+              >Acceptance criteria (optional)<textarea
+                id="criteria"
+                maxlength="1000"
+                rows="2"
+              ></textarea>
+            </label>
+            <p>
+              OpenAI receives the objective, criteria and evidence for Astra and
+              Sol. DeepSeek receives scoped files, the objective, proposed
+              changes and check results. Submission requires a separate matching
+              run approval.
+            </p>
+            <button id="submitLive" disabled>Submit live request</button>
+          </form>
+          <p role="status" id="message"></p>
+        </section>
+        <div>
+          <h2>Live requests</h2>
+          <button id="pauseLive">Pause sends</button
+          ><button id="kill">Emergency disable</button>
+        </div>
+        <section id="requests"></section>
+      </section>
+      <div id="fixture">
+        <section>
+          <h2>Greeting fixture</h2>
+          <p>
+            Replace one literal in a disposable Git snapshot. Review the patch
+            here. No live models or project writes.
+          </p>
+          <form>
+            <label
+              >Request<textarea rows="2" required spellcheck="false">
+Manage {"edits":[{"file":"greet.mjs","find":"Hello","replace":"Welcome"}]}</textarea
+              >
+            </label>
+            <div>
+              <label
+                >Astra effort
+                <select id="effort">
+                  <option>high</option>
+                  <option>medium</option>
+                  <option>low</option>
+                </select></label
+              >
+              <label
+                >Scenario
+                <select id="mode">
+                  <option value="normal">Standard run</option>
+                  <option value="corrections">Three review failures</option>
+                  <option value="queue">4G test pool</option>
+                </select></label
+              >
+              <button id="send" disabled>Run fixture</button>
+            </div>
+          </form>
+        </section>
+        <div>
+          <strong id="pool">Connecting…</strong
+          ><button id="switch" disabled>Pause admissions</button>
+        </div>
+        <p role="status" id="notice"></p>
+        <h2>Recent tasks</h2>
+        <article></article>
+      </div>
     </main>
   </body>
 </html>

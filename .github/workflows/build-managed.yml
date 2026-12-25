@@ -2,7 +2,7 @@ name: Build scripted OpenCode workers
 on:
   workflow_dispatch:
   push:
-    branches: [codex/opencode-phase3]
+    branches: [codex/opencode-phase3, codex/opencode-phase4-review]
     paths:
       - opencode/managed/**
       - .github/workflows/build-managed.yml
@@ -28,7 +28,7 @@ jobs:
       - name: Exercise the offline boundary with no external network
         run: |
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-            "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js
+            "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js dist/spend.test.js
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             "$IMAGE" /isolate node -e 'require("node:net").connect(8080,"127.0.0.1").on("error",e=>process.exit(e.code==="EPERM"?0:1)).on("connect",()=>process.exit(1))'
       - uses: docker/login-action@v4
