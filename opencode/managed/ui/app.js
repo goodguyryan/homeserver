@@ -121,6 +121,7 @@ setInterval(refresh, 2000);
 let profiles = [],
   busy = false,
   connected = false;
+const disclosure = el("#recipients").textContent;
 function selectTab(live) {
   el("#fixture").hidden = live;
   el("#development").hidden = !live;
@@ -132,8 +133,28 @@ el("#liveTab").onclick = () => selectTab(true);
 el("#fixtureTab").onclick = () => selectTab(false);
 function selected() {
   const profile = profiles[el("#profile").selectedIndex];
+  const readOnly = profile?.mode === "inspect";
+  const objective = el("#objective"),
+    criteria = el("#criteria");
+  if (readOnly) {
+    if (!objective.readOnly) {
+      objective.dataset.draft = objective.value;
+      criteria.dataset.draft = criteria.value;
+    }
+    objective.value = profile.objective;
+    criteria.value = "";
+  } else if (objective.readOnly) {
+    objective.value = objective.dataset.draft || "";
+    criteria.value = criteria.dataset.draft || "";
+  }
+  objective.readOnly = criteria.readOnly = readOnly;
+  el("#recipients").textContent = readOnly
+    ? "Read-only synthetic check. OpenAI receives the objective and evidence for Astra and Sol. DeepSeek receives one synthetic file per explorer. No developer or test execution."
+    : disclosure;
   el("#scope").textContent = profile
-    ? "Files · " + profile.paths.join(", ") + " · node --test " + profile.test
+    ? "Files · " +
+      profile.paths.join(", ") +
+      (readOnly ? "" : " · node --test " + profile.test)
     : "No repository is approved. No data will be sent.";
   el("#submitLive").disabled = !connected || busy || !profile;
   return profile;
@@ -179,6 +200,17 @@ async function refreshLive() {
   try {
     const s = await api("development");
     connected = s.enabled;
+    const money = (n) => (n === null ? "unknown" : "¥" + (n / 100).toFixed(2));
+    const b = s.budget;
+    el("#budget").textContent = [
+      b.period + " SGT",
+      "Managed and benchmark charges " + money(b.actual),
+      "Holds " + money(b.held),
+      "Monthly headroom " + money(b.headroom),
+      b.reason,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     el("#availability").textContent = connected
       ? "Live · approved runs only"
       : "Live admissions paused";
@@ -192,6 +224,7 @@ async function refreshLive() {
       if (!profiles.length)
         add(menu, "option", "No approved revisions").value = "";
       for (const p of profiles) add(menu, "option", p.repo + " @ " + p.base);
+      if (profiles.length > 1) menu.selectedIndex = -1;
     }
     const rows = document.createDocumentFragment();
     for (const j of s.jobs) {
@@ -202,6 +235,10 @@ async function refreshLive() {
         j.state + " · " + j.request.repo + " · " + j.request.effort,
       );
       add(row, "p", j.request.objective);
+      add(row, "code", "Base " + j.request.base);
+      if (j.request.criteria) add(row, "p", j.request.criteria);
+      if (j.result?.brief)
+        add(row, "pre", JSON.stringify(j.result.brief, null, 2));
       add(
         row,
         "code",
@@ -250,6 +287,7 @@ async function refreshLive() {
     el("#requests").replaceChildren(rows);
   } catch {
     connected = false;
+    el("#budget").textContent = "Ledger unavailable";
     el("#availability").textContent = "Disconnected · retrying";
   }
   selected();

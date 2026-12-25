@@ -134,6 +134,61 @@ export class Spend {
   cancel(run: string) {
     this.db.run("UPDATE allowances SET cancelled=1 WHERE id=?", run);
   }
+  // Read the same conservative exposure used at dispatch. Unknown external
+  // consumption must never be shown as spendable headroom.
+  status(now = this.clock()) {
+    const period = month(now, "Asia/Singapore");
+    const policy = this.db.one("SELECT state,funding FROM inference_policy")!;
+    const funding: Funding | null = policy.funding
+      ? JSON.parse(String(policy.funding))
+      : null;
+    const row = this.db.one(
+      `SELECT
+      coalesce(sum(actual),0) actual,
+      coalesce(sum(CASE WHEN actual IS NULL THEN held ELSE 0 END),0) held
+      FROM liability WHERE actual IS NULL OR settled=? OR period=?`,
+      period,
+      period,
+    )!;
+    const actual = Number(row.actual),
+      held = Number(row.held);
+    const reconciled =
+      funding?.period === period &&
+      funding.validUntil > now &&
+      funding.isolated === true &&
+      funding.currency === "CNY";
+    const headroom = reconciled
+      ? Math.max(0, 10000 - funding.externalFen - actual - held)
+      : null;
+    const reason =
+      policy.state === "disabled"
+        ? "Emergency disable"
+        : !reconciled
+          ? "Funding unverified"
+          : funding.priceUntil <= now
+            ? "Pricing expired"
+            : policy.state !== "ready"
+              ? "Paused"
+              : headroom! < this.maximum(funding)
+                ? "Insufficient headroom"
+                : null;
+    return { period, actual, held, headroom, reason };
+  }
+  active(id: string) {
+    const row = this.db.one(
+      "SELECT policy FROM allowances WHERE id=? AND cancelled=0",
+      id,
+    );
+    if (!row) return false;
+    const a: Allowance = JSON.parse(String(row.policy)),
+      now = this.clock();
+    const { reason } = this.status(now);
+    return (
+      a.start <= now &&
+      now < a.end &&
+      (!reason || reason === "Insufficient headroom")
+    );
+  }
   totals(run: string) {
     const r = this.db.one(
       "SELECT count(*) calls,coalesce(sum(actual),0) actual,coalesce(sum(CASE WHEN actual IS NULL THEN held ELSE 0 END),0) held FROM liability WHERE run=?",
@@ -214,17 +269,12 @@ export class Spend {
       // Reserve full context at cache-miss peak. No tokenizer estimate or cache discount.
       const held = integer(this.maximum(f));
       const r = this.totals(i.run);
-      const used = Number(
-        this.db.one(
-          "SELECT coalesce(sum(coalesce(actual,held)),0) n FROM liability WHERE actual IS NULL OR settled=? OR period=?",
-          f.period,
-          f.period,
-        )!.n,
-      );
+      const { headroom } = this.status(now);
       assert(
         r.calls < a.calls &&
           r.actual + r.held + held <= a.fen &&
-          used + f.externalFen + held <= 10000,
+          headroom !== null &&
+          held <= headroom,
         "limit",
       );
       this.db.run(

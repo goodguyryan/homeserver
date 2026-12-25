@@ -483,7 +483,11 @@ export class Fleet {
       );
       if (JSON.parse(a.prompt.slice(3)).action !== "workspace")
         this.ledger.settle(b.dispatch, 1);
-      if (l.role === "flash" || (l.trial && l.role === "developer"))
+      if (
+        (l.role === "flash" &&
+          JSON.parse(a.prompt.slice(3)).action !== "workspace") ||
+        (l.trial && l.role === "developer")
+      )
         this.finish(l.session);
     });
   }

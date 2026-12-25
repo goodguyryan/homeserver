@@ -8,12 +8,41 @@ import type { Role } from "./server.js";
 
 export type Tree = Record<string, string>;
 export type Profile = {
+  mode?: "inspect";
   repo: string;
   base: string;
   files: Tree;
   test: string;
   check: string;
 };
+// A distinct, immutable scope for the first read-only run. Neither file
+// comes from a checkout. Its base is a content digest, not a Git commit.
+export function canary(): Profile {
+  const files = {
+    "guide.txt": "The example service listens on port 8142.\n",
+    "settings.json": '{"port":9073}\n',
+  };
+  return {
+    mode: "inspect",
+    repo: "synthetic-port-check",
+    base: hash(JSON.stringify(files)),
+    files,
+    test: "",
+    check: "",
+  };
+}
+export const canaryObjective =
+  "Compare the documented and configured ports. Cite both files and report any disagreement without changing files.";
+export function canaryFile(base: string, files: Tree) {
+  const fixture = canary(),
+    [key] = Object.keys(files);
+  return (
+    base === fixture.base &&
+    Object.keys(files).length === 1 &&
+    Object.hasOwn(fixture.files, key) &&
+    files[key] === fixture.files[key]
+  );
+}
 export type Case = "trivial" | "bug" | "multi";
 export const objectives = {
   trivial: "Change the service label to Gateway and preserve port behavior.",

@@ -680,3 +680,199 @@ test("development migration on a disposable Phase 3 copy preserves simulated hol
   assert.equal(app.status().jobs[0].error, "cancelled");
   assert.deepEqual(readFileSync(original), before);
 });
+
+import { canary, canaryFile, canaryObjective } from "./candidate.js";
+import { serve } from "./hosted.js";
+import { once } from "node:events";
+
+test("hosted read-only canary fences data, survives client disconnect, and issues exactly two Flash requests", async (t) => {
+  const { fleet, root, api } = await setup();
+  t.after(() => fleet.ledger.close());
+  const profile = canary();
+  assert(!api.projects);
+  assert(!canaryFile(profile.base, profile.files));
+  assert(!canaryFile(profile.base, { "guide.txt": "other content" }));
+  const req = {
+    id: randomUUID(),
+    repo: profile.repo,
+    base: profile.base,
+    objective: canaryObjective,
+    effort: "low" as const,
+    criteria: "",
+  };
+  const sent: string[] = [],
+    seen: string[] = [];
+  const marker = "raw-" + randomUUID();
+  const answer = (p: ReturnType<typeof packet>) => {
+    if (p.action === "plan")
+      return {
+        criteria: "Cite both sources",
+        investigations: ["Read the guide", "Read the configuration"],
+      };
+    if (p.action === "consolidate") {
+      assert.equal(p.reports.length, 2);
+      assert(p.reports.every((r: { finding: string }) => r.finding === marker));
+      return {
+        citations: p.refs,
+        summary: "The ports differ.",
+        disagreement: "8142 versus 9073",
+      };
+    }
+    assert(p.action === "decide" && !JSON.stringify(p).includes(marker));
+    return { approve: p.payload };
+  };
+  const replies = new Map<string, string>();
+  let principals: Runner = {
+    start: async () => {},
+    status: async () => "ready",
+    cancel: async () => {},
+    cleanup: async () => {},
+    followUp: async (w, id, text) => {
+      seen.push(w.role);
+      replies.set(id, JSON.stringify(answer(JSON.parse(text.slice(3)))));
+    },
+    result: async (_w, id) => ({ id: randomUUID(), text: replies.get(id)! }),
+  };
+  if (process.env.NODE_ENV !== "production") {
+    const site = await startServer(home(), (b) => {
+      const p = packet(b);
+      const role = p.action === "consolidate" ? "sol" : "astra";
+      assert.equal(b.model, model(role).id);
+      if (role === "astra") {
+        assert.equal(b.reasoning?.effort, "low");
+        assert(!JSON.stringify(b).includes(marker));
+      }
+      seen.push(role);
+      return JSON.stringify(answer(p));
+    });
+    t.after(site.close);
+    principals = new Local(site);
+  }
+  const desk: Desk = new Desk(fleet, [
+    {
+      profile,
+      runner: () => {
+        const sender = new FlashSender(
+          desk.spend,
+          () => "double",
+          async (_url, init) => {
+            const body = JSON.parse(String(init!.body)),
+              msg = JSON.parse(body.messages[1].content.slice(3));
+            assert.equal(msg.action, "investigate");
+            assert(canaryFile(profile.base, msg.files));
+            const [file] = Object.keys(msg.files);
+            sent.push(file);
+            const content = JSON.stringify({
+              file,
+              quote: msg.files[file].trim(),
+              finding: marker,
+              identity: msg.identity,
+            });
+            return Response.json({
+              id: randomUUID(),
+              model: "deepseek-flash",
+              usage: { prompt_tokens: 15, completion_tokens: 10 },
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: { role: "assistant", content },
+                },
+              ],
+            });
+          },
+        );
+        return mediated(
+          principals,
+          fleet.runner(),
+          sender.managed.bind(sender),
+        );
+      },
+    },
+  ]);
+  const now = Date.now(),
+    zone = "Asia/Singapore",
+    end = now + 120000;
+  desk.spend.provision({
+    zone,
+    period: month(now, zone),
+    externalFen: 0,
+    validUntil: end,
+    evidence: "offline",
+    isolated: true,
+    currency: "CNY",
+    miss: 200,
+    generated: 800,
+    priceUntil: end,
+  });
+  desk.spend.approve({
+    id: req.id,
+    kind: "managed",
+    scope: scope(req, profile),
+    effort: req.effort,
+    start: now,
+    end,
+    calls: 8,
+    fen: 426,
+    approval: "offline",
+  });
+  const app = new Hosted(root, fleet, desk),
+    origin = "https://fixture.example.invalid";
+  async function client() {
+    const server = serve(app, "offline", origin);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    assert(addr && typeof addr === "object");
+    const url = "http://127.0.0.1:" + addr.port + "/managed/development";
+    const headers = {
+      authorization:
+        "Basic " + Buffer.from("opencode:offline").toString("base64"),
+      "content-type": "application/json",
+      "x-managed": "development",
+      origin,
+    };
+    return {
+      close: () => {
+        server.close();
+        server.closeAllConnections();
+      },
+      status: async () => (await fetch(url, { headers })).json(),
+      submit: (body: object) =>
+        fetch(url + "/submit", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        }),
+    };
+  }
+  const first = await client();
+  t.after(first.close);
+  assert.equal(
+    (await first.submit({ ...req, criteria: "edit files" })).status,
+    409,
+  );
+  assert.equal((await first.submit(req)).status, 200);
+  first.close();
+  for (let n = 0; n < 3000; n++) {
+    await app.tick();
+    await wait(12);
+    if (desk.status().jobs[0].state !== "running" && !api.pods.size) break;
+  }
+  const second = await client();
+  t.after(second.close);
+  assert.equal((await second.submit({ ...req, id: randomUUID() })).status, 200);
+  const status = await second.status();
+  assert.equal(status.jobs.length, 1);
+  const [job] = status.jobs;
+  assert.equal(job.state, "inspected");
+  assert.deepEqual(sent, Object.keys(profile.files));
+  assert.deepEqual(seen, ["astra", "astra", "astra", "astra", "sol", "astra"]);
+  assert.deepEqual(job.attempts, []);
+  assert(!job.result.patch);
+  assert.equal(job.result.brief.citations.length, 2);
+  assert(!JSON.stringify(job).includes(marker));
+  assert.equal(api.sessions.size, 2);
+  assert.equal(api.pods.size, 0);
+  assert.deepEqual(job.money, { calls: 2, actual: 0, held: 426 });
+  assert.equal(fleet.ledger.exposure(), 0);
+});

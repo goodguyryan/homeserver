@@ -5,7 +5,7 @@ import { replaceLiteral } from "./repository.js";
 import { validate } from "./gates.js";
 import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
-import { workspace, digest } from "./candidate.js";
+import { workspace, digest, canaryFile } from "./candidate.js";
 
 export type Binding = {
   version: 1;
@@ -178,7 +178,8 @@ export class Session {
     const packet = JSON.parse(prompt.slice(3));
     if (packet.action === "workspace") {
       assert(
-        this.projects &&
+        (this.projects ||
+          (b.role === "flash" && canaryFile(b.base, packet.files))) &&
           prompt.startsWith("P2:") &&
           packet.identity.task === b.task &&
           packet.identity.attempt === b.attempt,

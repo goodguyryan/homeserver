@@ -4,7 +4,7 @@ import type { Fleet } from "./fleet.js";
 import { Spend } from "./spend.js";
 import { hash } from "./project.js";
 import type { Runner } from "./runner.js";
-import type { Profile, Case } from "./candidate.js";
+import { canaryObjective, type Profile, type Case } from "./candidate.js";
 import { develop } from "./engineering.js";
 
 export type Request = {
@@ -24,6 +24,7 @@ export function scope(r: Request, p: Profile) {
       r.objective,
       r.criteria,
       p.files,
+      p.mode ?? "development",
       p.test,
       hash(p.check),
     ]),
@@ -52,13 +53,17 @@ export class Desk {
   }
   status() {
     const db = this.fleet.db;
+    const budget = this.spend.status();
     return {
+      budget,
       enabled:
         this.approved.length > 0 &&
         this.fleet.ready &&
         this.fleet.enabled &&
-        db.one("SELECT state FROM inference_policy")!.state === "ready",
+        !budget.reason,
       profiles: this.approved.map(({ profile: p }) => ({
+        mode: p.mode ?? "development",
+        objective: p.mode === "inspect" ? canaryObjective : undefined,
         repo: p.repo,
         base: p.base,
         paths: Object.keys(p.files),
@@ -116,6 +121,8 @@ export class Desk {
       (x) => x.profile.repo === r.repo && x.profile.base === r.base,
     );
     assert(a);
+    if (a.profile.mode === "inspect")
+      assert(r.objective === canaryObjective && r.criteria === "");
     const key = scope(r, a.profile);
     const prior = db.one(
       "SELECT id,scope FROM development WHERE id=? OR scope=?",
@@ -165,10 +172,23 @@ export class Desk {
     for (const row of db.all(
       "SELECT d.id,d.state,a.policy FROM development d JOIN allowances a ON a.id=d.id WHERE d.state IN ('running','queued')",
     )) {
+      const id = String(row.id);
       if (Date.now() >= JSON.parse(String(row.policy)).end)
-        this.close(String(row.id), "expired");
+        this.close(id, "expired");
+      else if (
+        !this.spend.active(id) ||
+        !this.fleet.ready ||
+        !this.fleet.enabled
+      )
+        this.close(id, "stopped");
     }
-    if (!this.status().enabled) return;
+    if (
+      !this.approved.length ||
+      !this.fleet.ready ||
+      !this.fleet.enabled ||
+      this.spend.status().reason
+    )
+      return;
     const j = db.one(
       "SELECT * FROM development WHERE state='queued' ORDER BY created LIMIT 1",
     );
@@ -188,8 +208,36 @@ export class Desk {
     this.run(r, a).catch(() => this.close(r.id, "blocked"));
   }
   private async run(r: Request, a: Assignment) {
-    const runner = a.runner(r),
+    const target = a.runner(r),
       db = this.fleet.db;
+    // Bound controller-initiated prompts including principals separately
+    // from the last-hop liability gate. Workspace operations use no model.
+    const runner: Runner = {
+      pods: target.pods,
+      start: (w) => target.start(w),
+      status: (w) => target.status(w),
+      cancel: (w) => target.cancel(w),
+      cleanup: (w) => target.cleanup(w),
+      finish: async (w) => target.finish?.(w),
+      result: (w, id) => target.result(w, id),
+      followUp: async (w, id, text) => {
+        assert(
+          this.fleet.ready && this.fleet.enabled && this.spend.active(r.id),
+          "authority expired",
+        );
+        const row = db.one(
+          `SELECT d.scope,json_extract(a.policy,'$.calls') AS cap FROM development d JOIN allowances a ON a.id=d.id WHERE d.id=? AND d.state='running' AND a.cancelled=0`,
+          r.id,
+        );
+        assert(row && row.scope === scope(r, a.profile));
+        const count = db.one(
+          "SELECT count(*) AS n FROM turns WHERE task=? AND json_extract(substr(prompt,4),'$.action')!='workspace'",
+          r.id,
+        )!;
+        assert(Number(count.n) <= Number(row.cap), "controller call limit");
+        return target.followUp(w, id, text);
+      },
+    };
     const c = new Control(
       db,
       runner,

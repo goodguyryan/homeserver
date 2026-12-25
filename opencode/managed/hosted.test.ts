@@ -63,7 +63,11 @@ test("authenticated page rejects ordinary chat, cross-origin requests and disabl
   assert.equal((await fetch(url + "status")).status, 401);
   assert.equal((await fetch(url + "development")).status, 401);
   const live = await (await fetch(url + "development", { headers })).json();
-  assert.deepEqual(live, { enabled: false, profiles: [], jobs: [] });
+  assert.equal(live.enabled, false);
+  assert.deepEqual(live.profiles, []);
+  assert.deepEqual(live.jobs, []);
+  assert.equal(live.budget.headroom, null);
+  assert.equal(live.budget.reason, "Funding unverified");
   assert.equal((await post("development/submit", greeting)).status, 409);
   assert.equal(
     (

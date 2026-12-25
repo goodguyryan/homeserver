@@ -103,6 +103,13 @@ if (!isMainThread) {
       ),
     );
     assert.deepEqual(results.sort(), ["denied", "sent"]);
+    assert.deepEqual(s.status(), {
+      period: "2026-12",
+      actual: 0,
+      held: 75,
+      headroom: 25,
+      reason: "Insufficient headroom",
+    });
   });
   test("round up, reject unknown funding, drift, helpers, unverified transports and expired prices", (t) => {
     let now = start,
@@ -149,6 +156,8 @@ if (!isMainThread) {
       assert.throws(() => s.dispatch({ ...i, role } as Intent, route, send));
     assert.throws(() => s.dispatch({ ...i, effort: "low" }, route, send));
     now += 101;
+    assert.equal(s.status().reason, "Pricing expired");
+    assert(!s.active(a.id));
     assert.throws(() => s.dispatch(i, route, send));
     assert.equal(sends, 0);
   });
@@ -169,6 +178,8 @@ if (!isMainThread) {
     const send = async () => true;
     assert.throws(() => s.dispatch(i, route, send));
     now += 31000;
+    assert.equal(s.status().headroom, null);
+    assert.equal(s.status().held, 75);
     assert.equal(month(now, f.zone), "2027-01");
     assert.throws(() => s.dispatch({ ...i, id: "new" }, route, send));
     s.stop("paused");
@@ -180,6 +191,7 @@ if (!isMainThread) {
     s.cancel(a.id);
     s.settle(i.id, 12, "receipt");
     s.settle(i.id, 12, "receipt");
+    assert.equal(s.status().headroom, 88);
     const usage = { input: 21, output: 4, providerID: "late" };
     s.observe(i.id, usage);
     s.observe(i.id, usage);

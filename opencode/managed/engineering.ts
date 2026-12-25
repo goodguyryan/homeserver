@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { Control, grant } from "./control.js";
 import { begin, integrate, record, gates } from "./gates.js";
 import { hash } from "./project.js";
-import { digest, validateTree, type Profile, type Case } from "./candidate.js";
+import {
+  digest,
+  validateTree,
+  canary,
+  type Profile,
+  type Case,
+} from "./candidate.js";
 import type { Runner } from "./runner.js";
 
 function bounded(s: unknown, max = 512): asserts s is string {
@@ -27,6 +33,8 @@ export async function develop(
     paths = Object.keys(original);
   assert.equal(c.current().base, base);
   const goal = String(c.current().criteria);
+  const readOnly = profile.mode === "inspect";
+  if (readOnly) assert.deepEqual(profile, canary());
   const ask = async (slot: string, key: string, p: object) =>
     JSON.parse((await c.ask(slot, key, p)).text);
   const finish = async (slot: string) => runner.finish?.(c.worker(slot));
@@ -36,8 +44,9 @@ export async function develop(
     goal,
     base,
     paths,
-    format:
-      "JSON {criteria:string,investigations:[two or three short independent questions]} or {clarify:string}",
+    format: readOnly
+      ? "JSON {criteria:string,investigations:[one question per file in listed order]}. Read only."
+      : "JSON {criteria:string,investigations:[two or three short independent questions]} or {clarify:string}",
   });
   if (plan.clarify) {
     shape(plan, ["clarify"]);
@@ -56,6 +65,7 @@ export async function develop(
       new Set(plan.investigations).size === plan.investigations.length,
   );
   for (const q of plan.investigations) bounded(q);
+  if (readOnly) assert.equal(plan.investigations.length, 2);
   await c.authorise("sol", grant("sol", "evidence"));
   const consolidate = async (
     key: string,
@@ -79,22 +89,23 @@ export async function develop(
   const inspections = [];
   for (const [n, question] of plan.investigations.entries()) {
     const slot = "explore-" + n;
+    const inputs = readOnly ? { [paths[n]]: original[paths[n]] } : original;
     await c.authorise(
       slot,
-      grant("flash", "blob:" + hash(JSON.stringify(original))),
+      grant("flash", "blob:" + hash(JSON.stringify(inputs))),
     );
     const identity = {
       task: c.task,
       attempt: slot,
-      revision: digest(base, original),
+      revision: digest(base, inputs),
     };
     const read = await ask(slot, "read/" + slot, {
       action: "workspace",
-      original,
-      files: original,
+      original: inputs,
+      files: inputs,
       identity,
     });
-    assert.deepEqual(read, { identity, files: original });
+    assert.deepEqual(read, { identity, files: inputs });
     const report = await ask(slot, "inspect/" + slot, {
       action: "investigate",
       goal,
@@ -109,8 +120,9 @@ export async function develop(
     bounded(report.finding, 1024);
     bounded(report.quote, 256);
     assert(
-      paths.includes(report.file) &&
-        original[report.file].includes(report.quote),
+      Object.hasOwn(inputs, report.file) &&
+        typeof report.file === "string" &&
+        inputs[report.file].includes(report.quote),
     );
     inspections.push(report);
     await finish(slot);
@@ -121,6 +133,14 @@ export async function develop(
     inspections.map((x) => hash(JSON.stringify(x))),
   );
   await c.decision("resolve", { goal, plan, brief });
+  if (readOnly) {
+    c.store.tx(() => {
+      c.open();
+      assert(!c.store.one("SELECT 1 FROM attempts WHERE task=?", c.task));
+      c.store.run("UPDATE tasks SET state='inspected' WHERE task=?", c.task);
+    });
+    return { brief, files: paths };
+  }
   let feedback = brief,
     previous = original;
   for (let number = 1; number <= 9; number++) {

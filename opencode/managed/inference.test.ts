@@ -20,6 +20,64 @@ test("installed OpenCode catalogue and connection preflight never accepts the lo
   assert(profiles.every((p) => p.method !== "oauth"));
   assert.equal(profiles.length, 3);
   assert(profiles.every((p) => p.available));
+  assert(profiles.every((p) => !p.routeMatches && !p.attested));
+});
+test("subscription metadata fails closed on transport or model overrides, even a clean match cannot attest a send", async () => {
+  const settings: Record<string, string> = {
+    transport: "http",
+    baseURL: "https://chatgpt.com/backend-api/codex",
+  };
+  const variant = { id: "medium", settings: {} as Record<string, string> };
+  const credential = { type: "credential", method: "oauth" };
+  const api = {
+    server: { info: async () => ({ version: "2.6.1" }) },
+    provider: { list: async () => ({ data: [{ id: "openai", settings }] }) },
+    integration: {
+      list: async () => ({
+        data: [{ id: "openai", connections: [credential] }],
+      }),
+    },
+    model: {
+      list: async () => ({
+        data: ["gpt-6.3-astra", "gpt-6.2-sol"].map((id) => ({
+          id,
+          modelID: id,
+          providerID: "openai",
+          enabled: true,
+          cost: [],
+          variants: [variant],
+        })),
+      }),
+    },
+  };
+  const inspect = () =>
+    inspectConnections(
+      { api, managed: { directory: "unused" } } as unknown as Parameters<
+        typeof inspectConnections
+      >[0],
+      "medium",
+    );
+  const good = await inspect();
+  assert(
+    good[0].routeMatches &&
+      good[1].routeMatches &&
+      good.every((p) => !p.attested),
+  );
+  variant.settings.baseURL = "https://example.invalid";
+  assert(!(await inspect())[0].routeMatches);
+  delete variant.settings.baseURL;
+  settings.transport = "websocket";
+  assert((await inspect()).every((p) => !p.routeMatches));
+  settings.transport = "http";
+  credential.method = "key";
+  assert((await inspect()).every((p) => !p.routeMatches));
+  credential.method = "oauth";
+  settings.apiKey = "sentinel";
+  const report = await inspect();
+  assert(
+    report.every((p) => !p.routeMatches) &&
+      !JSON.stringify(report).includes("sentinel"),
+  );
 });
 test("Flash sends once through the gate, retains holds after refusal, records usage separately", async (t) => {
   const now = Date.now(),

@@ -31,6 +31,13 @@ jobs:
             "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js dist/spend.test.js
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             "$IMAGE" /isolate node -e 'require("node:net").connect(8080,"127.0.0.1").on("error",e=>process.exit(e.code==="EPERM"?0:1)).on("connect",()=>process.exit(1))'
+      - name: Exercise Git replay and project tests under the worker filter
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /work:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --env TMPDIR=/work --memory 2000000000 --cpus 0.5 \
+            "$IMAGE" /isolate node --test --experimental-test-isolation=none \
+            --test-name-pattern="offline managed project" dist/fleet.test.js
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io

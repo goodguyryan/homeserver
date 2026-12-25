@@ -7,23 +7,66 @@ import { Spend, flashRoute, outputLimit, type Intent } from "./spend.js";
 
 // Inspect only integration method, connection state and model IDs. A catalogue
 // match alone does not attest to the selected outbound HTTP/WebSocket transport.
-export async function inspectConnections({ api, managed: location }: Endpoint) {
+export async function inspectConnections(
+  { api, managed: location }: Endpoint,
+  effort = "high",
+) {
   const info = await api.server.info();
   assert.match(info.version, /^v?2\.6\.1$/);
   const integrations = (await api.integration.list({ location })).data;
   const catalog = (await api.model.list({ location })).data;
+  const providers = (await api.provider.list({ location })).data;
   return Object.values(models).map((name) => {
     const [provider, id] = name.split("/");
     const links = integrations
       .filter((p) => p.id === provider)
       .flatMap((p) => p.connections);
     const link = links.length === 1 ? links[0] : undefined;
-    const available = catalog.some(
-      (m) => m.providerID === provider && m.id === id && m.modelID === id,
+    const matching = catalog.filter(
+      (m) => m.providerID === provider && m.id === id,
     );
+    const selected = matching.length === 1 ? matching[0] : undefined;
+    const available = selected?.modelID === id;
+    const sources = providers.filter((p) => p.id === provider);
+    const source = sources.length === 1 ? sources[0] : undefined;
+    const variant =
+      name === models.astra
+        ? selected?.variants.find((v) => v.id === effort)
+        : undefined;
+    // The built-in 2.6.1 plugin sets this base before per-model and variant
+    // overrides. Compare it as metadata only. Never forward credentials.
+    const settings = source?.settings;
+    const routeMatches =
+      provider === "openai" &&
+      available &&
+      selected?.enabled === true &&
+      selected.cost.length === 0 &&
+      source?.activation !== "disabled" &&
+      link?.type === "credential" &&
+      link.method === "oauth" &&
+      !link.status &&
+      settings?.baseURL === "https://chatgpt.com/backend-api/codex" &&
+      settings.transport === "http" &&
+      !("apiKey" in settings) &&
+      !Object.keys(source?.headers ?? {}).some((h) =>
+        /^(authorization|x-api-key)$/i.test(h),
+      ) &&
+      (name !== models.astra ||
+        (!!variant && ["low", "medium", "high"].includes(effort))) &&
+      [selected, variant].every(
+        (v) =>
+          !v ||
+          (!Object.keys(v.headers ?? {}).length &&
+            !["baseURL", "apiKey", "transport"].some(
+              (k) => k in (v.settings ?? {}),
+            ) &&
+            !("model" in (v.body ?? {}))),
+      );
     return {
       name,
       available,
+      routeMatches,
+      attested: false,
       method:
         link?.type === "credential" && !link.status
           ? link.method
@@ -37,7 +80,7 @@ export async function inspectConnections({ api, managed: location }: Endpoint) {
 export class FlashSender {
   constructor(
     private spend: Spend,
-    private key: () => string,
+    private credential: () => string,
     private transport: typeof fetch = fetch,
   ) {}
   // The managed dispatcher supplies only an existing controller turn. Read
@@ -141,7 +184,7 @@ export class FlashSender {
         { role: "user", content: prompt },
       ],
     });
-    const key = this.key();
+    const key = this.credential();
     assert(key && !/\s/.test(key));
     const intent = { ...binding, payload: hash(body) };
     const response = await this.spend.dispatch(
