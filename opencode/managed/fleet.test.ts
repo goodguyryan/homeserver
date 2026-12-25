@@ -296,7 +296,7 @@ import {
   digest,
 } from "./candidate.js";
 import { Desk, scope } from "./desk.js";
-import { month } from "./spend.js";
+import { month, Spend } from "./spend.js";
 import { mediated, FlashSender } from "./inference.js";
 import type { Runner } from "./runner.js";
 import { git } from "./project.js";
@@ -681,6 +681,7 @@ test("development migration on a disposable Phase 3 copy preserves simulated hol
 });
 
 import { canary, canaryFile, canaryObjective } from "./candidate.js";
+import { CanaryPrincipals } from "./bridge.js";
 import { serve } from "./hosted.js";
 import { once } from "node:events";
 
@@ -713,8 +714,8 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
       assert(p.reports.every((r: { finding: string }) => r.finding === marker));
       return {
         citations: p.refs,
-        summary: "The ports differ.",
-        disagreement: "8142 versus 9073",
+        summary: "mismatch",
+        disagreement: { documented: 8142, configured: 9073 },
       };
     }
     assert(p.action === "decide" && !JSON.stringify(p).includes(marker));
@@ -733,19 +734,25 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
     result: async (_w, id) => ({ id: randomUUID(), text: replies.get(id)! }),
   };
   if (process.env.NODE_ENV !== "production") {
-    const site = await startServer(home(), (b) => {
-      const p = packet(b);
-      const role = p.action === "consolidate" ? "sol" : "astra";
-      assert.equal(b.model, model(role).id);
-      if (role === "astra") {
-        assert.equal(b.reasoning?.effort, "low");
-        assert(!JSON.stringify(b).includes(marker));
-      }
-      seen.push(role);
-      return JSON.stringify(answer(p));
-    });
+    const site = await startServer(
+      home(),
+      (b) => {
+        const p = packet(b);
+        const role = p.action === "consolidate" ? "sol" : "astra";
+        assert.equal(b.model, model(role).id);
+        if (role === "astra") {
+          assert.equal(b.reasoning?.effort, "low");
+          assert(!JSON.stringify(b).includes(marker));
+        }
+        seen.push(role);
+        return JSON.stringify(answer(p));
+      },
+      undefined,
+      undefined,
+      "loopback",
+    );
     t.after(site.close);
-    principals = new Local(site);
+    principals = new CanaryPrincipals(site, new Spend(fleet.db), req.id);
   }
   const desk: Desk = new Desk(fleet, [
     {
@@ -863,11 +870,27 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   assert.equal(status.jobs.length, 1);
   const [job] = status.jobs;
   assert.equal(job.state, "inspected");
+  if (process.env.NODE_ENV !== "production") {
+    const receipts = fleet.db.all(
+      "SELECT * FROM canary_wire WHERE task=?",
+      req.id,
+    );
+    assert.equal(receipts.length, 6);
+    assert(
+      receipts.every(
+        (r) => r.route === "loopback" && r.wire && r.reply && r.tokens,
+      ),
+    );
+  }
   assert.deepEqual(sent, Object.keys(profile.files));
   assert.deepEqual(seen, ["astra", "astra", "astra", "astra", "sol", "astra"]);
   assert.deepEqual(job.attempts, []);
   assert(!job.result.patch);
   assert.equal(job.result.brief.citations.length, 2);
+  assert.deepEqual(job.result.brief.disagreement, {
+    documented: 8142,
+    configured: 9073,
+  });
   assert(!JSON.stringify(job).includes(marker));
   assert.equal(api.sessions.size, 2);
   assert.equal(api.pods.size, 0);

@@ -3,6 +3,7 @@ import type { Endpoint, Runner, Worker } from "./runner.js";
 import { models, model } from "./server.js";
 import { grant } from "./control.js";
 import { hash } from "./project.js";
+import { digest, canary, canaryFile } from "./candidate.js";
 import { Spend, flashRoute, outputLimit, type Intent } from "./spend.js";
 
 // Inspect only integration method, connection state and model IDs. A catalogue
@@ -75,6 +76,60 @@ export async function inspectConnections(
   });
 }
 
+// Read authority back from durable state, never from worker metadata.
+export function managedTurn(
+  spend: Spend,
+  w: Worker,
+  id: string,
+  prompt: string,
+) {
+  const db = spend.db;
+  const row = db.one(
+    `SELECT w.*,t.digest,t.base,t.effort,d.scope AS approvalScope,x.key AS turnKey
+      FROM workers w JOIN tasks t ON t.task=w.task JOIN development d ON d.id=t.task
+      JOIN turns x ON x.worker=w.id AND x.task=w.task
+      WHERE w.id=? AND w.state='ready' AND t.state='open' AND d.state='running'
+      AND x.message=? AND x.prompt=? AND x.state='uncertain'`,
+    w.id,
+    id,
+    prompt,
+  );
+  assert(
+    row &&
+      row.role === w.role &&
+      row.effort === w.effort &&
+      row.model === JSON.stringify(model(w.role, w.effort)),
+  );
+  assert(
+    row.scope === w.scope &&
+      spend.active(String(row.task)) &&
+      prompt.startsWith("P2:"),
+  );
+  if (w.role === "astra") {
+    assert(
+      row.slot === "astra" && row.scope === "authority" && row.receipt === null,
+    );
+    return row;
+  }
+  const decision = db.one(
+    "SELECT result FROM turns WHERE task=? AND key=? AND reply=? AND state='done' AND worker=(SELECT id FROM workers WHERE task=? AND slot='astra')",
+    row.task,
+    "decision/grant/" + row.slot,
+    row.receipt,
+    row.task,
+  );
+  assert(decision);
+  assert.deepEqual(JSON.parse(String(decision.result)), {
+    approve: {
+      task: row.task,
+      base: row.base,
+      key: "grant/" + row.slot,
+      proposal: { slot: row.slot, ...grant(w.role, String(row.scope)) },
+    },
+  });
+  return row;
+}
+
 // Only use in a dedicated trusted sender. The cluster dispatcher and pods
 // receive neither keys nor a generic URL/headers interface.
 export class FlashSender {
@@ -83,54 +138,38 @@ export class FlashSender {
     private credential: () => string,
     private transport: typeof fetch = fetch,
   ) {}
-  // The managed dispatcher supplies only an existing controller turn. Read
-  // authority and input back from durable state, never from worker metadata.
   managed(w: Worker, id: string, prompt: string) {
     const db = this.spend.db;
-    const row = db.one(
-      `SELECT w.*,t.digest,t.base,t.effort,d.scope AS approvalScope
-      FROM workers w JOIN tasks t ON t.task=w.task JOIN development d ON d.id=t.task
-      JOIN turns x ON x.worker=w.id AND x.task=w.task
-      WHERE w.id=? AND w.state='ready' AND t.state='open' AND d.state='running'
-      AND x.message=? AND x.prompt=? AND x.state='uncertain'`,
-      w.id,
-      id,
-      prompt,
-    );
-    assert(
-      row &&
-        row.role === w.role &&
-        row.effort === w.effort &&
-        row.model === JSON.stringify(model(w.role, w.effort)),
-    );
     assert(w.role !== "astra" && w.role !== "sol");
-    const decision = db.one(
-      "SELECT result FROM turns WHERE task=? AND key=? AND reply=? AND state='done' AND worker=(SELECT id FROM workers WHERE task=? AND slot='astra')",
-      row.task,
-      "decision/grant/" + row.slot,
-      row.receipt,
-      row.task,
-    );
-    assert(decision);
-    assert.deepEqual(JSON.parse(String(decision.result)), {
-      approve: {
-        task: row.task,
-        base: row.base,
-        key: "grant/" + row.slot,
-        proposal: { slot: row.slot, ...grant(w.role, String(row.scope)) },
-      },
-    });
+    const row = managedTurn(this.spend, w, id, prompt);
     const p = JSON.parse(prompt.slice(3)),
       identity = p.binding ?? p.identity;
     assert(
       identity.task === row.task && /^[a-f0-9]{64}$/.test(identity.revision),
     );
-    if (w.role === "flash")
+    if (w.role === "flash") {
       assert(
         p.action === "investigate" &&
+          identity.attempt === row.slot &&
+          row.turnKey === "inspect/" + row.slot &&
+          identity.revision === digest(String(row.base), p.files) &&
           row.scope === "blob:" + hash(JSON.stringify(p.files)),
       );
-    else {
+      if (row.base === canary().base) {
+        assert(canaryFile(row.base, p.files));
+        const read = db.one(
+          "SELECT result FROM turns WHERE task=? AND worker=? AND key=? AND state='done'",
+          row.task,
+          w.id,
+          "read/" + row.slot,
+        );
+        assert(read);
+        assert.deepEqual(JSON.parse(String(read.result)), {
+          identity,
+          files: p.files,
+        });
+      }
+    } else {
       assert(
         db.one(
           "SELECT 1 FROM attempts WHERE task=? AND id=? AND state='active' AND (?!='developer' OR worker=?)",
@@ -152,7 +191,7 @@ export class FlashSender {
             row.scope === row.digest,
         );
     }
-    return this.turn(
+    const turn = this.turn(
       {
         id,
         run: String(row.task),
@@ -165,6 +204,11 @@ export class FlashSender {
       },
       prompt,
     );
+    return turn.then((result) => {
+      // Keep the accounting observation even when delivery has gone stale.
+      assert.deepEqual(managedTurn(this.spend, w, id, prompt), row);
+      return result;
+    });
   }
   async turn(binding: Omit<Intent, "payload">, prompt: string) {
     assert(["developer", "tester", "reviewer", "flash"].includes(binding.role));
@@ -265,7 +309,17 @@ export function mediated(
   ) => Promise<{ id: string; text: string }>,
 ): Runner {
   const principal = (w: Worker) => w.role === "astra" || w.role === "sol";
-  const pending = new Map<string, Promise<{ id: string; text: string }>>();
+  type Answer = Awaited<ReturnType<Runner["result"]>>;
+  const pending = new Map<
+    string,
+    { worker: Worker; answer?: Promise<Answer> }
+  >();
+  const used = new Set<string>(),
+    closed = new Set<string>();
+  function revoke(w: Worker) {
+    closed.add(w.id);
+    for (const [id, p] of pending) if (p.worker.id === w.id) pending.delete(id);
+  }
   return {
     pods: true,
     start: async (w) => {
@@ -274,24 +328,49 @@ export function mediated(
     },
     status: (w) => (principal(w) ? sessions : pods).status(w),
     followUp: async (w, id, text) => {
+      assert(
+        !closed.has(w.id) && !used.has(id) && text.startsWith("P2:"),
+        "replayed or closed turn",
+      );
+      used.add(id);
       if (principal(w)) return sessions.followUp(w, id, text);
-      if (JSON.parse(text.slice(3)).action === "workspace")
-        return pods.followUp(w, id, text);
-      assert(!pending.has(id));
-      pending.set(id, flash(w, id, text));
+      const worker = { ...w };
+      if (JSON.parse(text.slice(3)).action === "workspace") {
+        await pods.followUp(w, id, text);
+        assert(!closed.has(w.id));
+        pending.set(id, { worker });
+      } else {
+        const answer = flash(w, id, text);
+        // The caller may cancel before awaiting the result.
+        void answer.catch(() => {});
+        pending.set(id, { worker, answer });
+      }
     },
     result: async (w, id) => {
-      if (principal(w)) return sessions.result(w, id);
-      const p = pending.get(id);
-      if (p) {
-        pending.delete(id);
-        return p;
+      assert(!closed.has(w.id));
+      if (principal(w)) {
+        const answer = await sessions.result(w, id);
+        assert(!closed.has(w.id));
+        return answer;
       }
-      return pods.result(w, id);
+      const p = pending.get(id);
+      assert(p, "missing worker turn");
+      assert.deepEqual(w, p.worker);
+      pending.delete(id);
+      const answer = await (p.answer ?? pods.result(w, id));
+      assert(!closed.has(w.id), "late result");
+      return answer;
     },
-    cancel: (w) => (principal(w) ? sessions : pods).cancel(w),
-    cleanup: (w) => (principal(w) ? sessions : pods).cleanup(w),
+    cancel: (w) => {
+      revoke(w);
+      return (principal(w) ? sessions : pods).cancel(w);
+    },
+    cleanup: (w) => {
+      revoke(w);
+      return (principal(w) ? sessions : pods).cleanup(w);
+    },
     finish: async (w) => {
+      revoke(w);
       if (!principal(w)) await pods.finish?.(w);
     },
   };

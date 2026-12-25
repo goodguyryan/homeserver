@@ -2,13 +2,36 @@
 
 **25 December 2026 · [PR 22](https://github.com/goodguyryan/homeserver/pull/22) follows [PR 21](https://github.com/goodguyryan/homeserver/pull/21). Live admissions paused.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
 
-## PR 22 release candidate
+## Phase 4.2 guard under review
+
+This change starts from merged PR 22 at `4256706322b9c677ce21318673d5e3cf5ffcb85c`. The running controller, ordinary OpenCode, storage, network policy and image pins stay unchanged. Live admission remains paused. No project data or real account is used in the regression.
+
+The [OpenCode plugin interface](https://opencode.ai/docs/plugins/) in the pinned [2.6.1 package](https://www.npmjs.com/package/@opencode/plugin/v/2.6.1) supports session hooks and plugin RPC. The disposable server loads `nativeGuard.ts` only for guard tests. The default export denies inference. Only the offline harness can construct a guard for its fixed IPv4 loopback stub. It has no external release option. Do not install this guard in the ordinary server, where its deny rules would also block ordinary sessions.
+
+* `bridge.ts` binds each inspect-only turn to its task, grant, role, session, model, manual effort, base, scope, prompt hash and empty tool set. The controller stores a ticket before submission. Only readiness polling retries. Missing or ambiguous responses never cause another submission.
+* The plugin inspects the final HTTP method, exact location, selected model, effort, request type and last user input. It starts with a local denial, removes tools, suppresses retries, rejects helpers, WebSocket traffic and reused tickets, and disables redirects for accepted loopback requests. The single-use receipt includes the body hash. SQLite stores the assistant ID and reported usage separately from money. A loopback receipt cannot unlock subscription dispatch.
+* Flash investigation turns must match the approved file digest and worker slot. The canary also requires the completed workspace read for that session. Accounting can retain a late reply, while cancelled or stale replies cannot drive decisions. A missing model reply cannot fall through to a scripted worker.
+* Two synthetic workers each see one file. Sol receives both reports first. Only the verified comparison of documented port 8142 against configured port 9073 and the two matching citations can proceed to Astra. The separate routing regression follows a deferred report through Sol after Astra compaction. No automatic compaction call is allowed through the guard.
+
+The local regression passed TypeScript, formatting, 54 tests, the admission test and scripted demo. Four targeted tests also passed with production mode selected. Both manifest renders matched byte for byte. The synthetic case used five Astra turns, one Sol turn and two Flash doubles. Its simulated reservations are test data. No real requests, charges or holds were created.
+
+For a local repeat, run `npm.cmd run regression` from `opencode/managed` with the pinned development dependencies. The CLI tests require a non-production environment. For the focused path after a build, run `node --test dist/bridge.test.js dist/route.test.js dist/fleet.test.js`. Removing this source change requires no cluster rollback.
+
+**Still blocked for live use.** The ordinary server's catalogue and OAuth connection do not establish entitlement or actual transport for the managed roles. The [pinned provider](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/core/src/plugin/provider/openai.ts) can select WebSockets and compression. The new inspection accepts only readable HTTP JSON and cannot establish identity from headers. A dedicated authenticated managed service, verified subscription-only route and a trusted Flash sender outside worker and dispatcher network privileges are still required. Keep the release sealed until these controls, current pricing, funding and independent account reconciliation are verified. Then request explicit approval for a time-bounded synthetic case with a call ceiling and maximum liability. A real repository needs separate approval.
+
+## PR 22 deployment and verification
 
 The [managed image build](https://github.com/goodguyryan/homeserver/actions/runs/51768889069) used source `1ae621937b94c691a7f3e661472c815681e57e80`. GHCR confirmed the source and revision labels, linux/amd64 platform and user 1000:1000. The image passed 28 offline container tests, the outbound denial check and three isolated synthetic project cases.
 
 The controller, worker and admission policy pin `sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82`. The renderer and isolation probe use the same digest. Both rendered manifests matched. The only watched changes from PR 21 are the three managed image pins. For rollback, restore all three to `sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851` through a reviewed GitOps revert, preserving both claims and the ledger.
 
-Keep both admission switches paused and the pool drained for rollout. After human merge, verify Argo sync, runtime digests and health against the merge revision before running the isolation probe and scripted regression. PR 21's cluster evidence below applies only to its image.
+Both Argo applications reported Synced and Healthy at merge `4256706322b9c677ce21318673d5e3cf5ffcb85c`. The three runtime pins matched, the original volumes stayed bound and ordinary OpenCode retained its pod. Both nodes passed the worker permission checks, immediate outbound denial, network policy denial and recovery in both directions, and probe cleanup. Anonymous requests to the API and managed routes returned 401.
+
+One high-effort scripted greeting finished on the first attempt in 27.697 seconds. A browser reload during execution recovered the same task. The eight prior task IDs and states were preserved. All five worker pods used the new image across both nodes, with queue waits of 46–437 ms and peak reservations of 8G. The tester and reviewer passed the same candidate with no issues. Replaying the displayed patch on a disposable copy matched the original fixture diff, expected content and candidate digest. JavaScript syntax passed. The last worker was released at 29.415 seconds.
+
+After the run, independent cluster metrics confirmed zero worker or probe pods, zero of 20G used for both memory requests and limits, both serving pods ready with zero restarts and both claims bound. The dashboard showed all 48 leases released, five new receipts and a five-fen increase in simulated exposure. Both admission switches were paused. Development showed no monthly Flash cap, unverified funding, no live requests and zero live charges and holds. No live model was invoked.
+
+Thirteen targeted post-merge tests passed locally, including policy enforcement, authentication, admission, cancellation and migration. Cancellation was tested offline for this revision. The hosted run exercised acceptance and reconnect.
 
 ## Pre-merge revisions and checks
 
@@ -69,7 +92,7 @@ The controller, worker image and admission policy in PR 21 used the same [verifi
 - The [pinned OpenAI provider plugin](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/core/src/plugin/provider/openai.ts) distinguishes ChatGPT methods and configures a subscription route. [Provider settings](https://opencode.ai/docs/providers/) allow multiple transports and retries. The metadata probe rejects overrides and requires a matching model and effort. It never attests actual traffic. No OpenAI sends can pass the live gate. Controller prompt limits supplement the per-request paid ledger. Do not enable native sends without independent enforcement at every actual send, including helpers and retries.
 - The development tab reports monthly SGT ledger totals and unknown headroom until funding is reconciled. Stale pricing, expired grants and a controller restart block new work. The deployed composition proposed here has no approved live assignments or provider credentials added.
 
-## Post-merge verification
+## PR 21 post-merge verification
 
 The owner merged PR 21 at `85ee8cde14f19c93ce7022089d5ea5fb5ecb7967`. Both Argo applications reported Synced and Healthy at that revision. Both renders matched main. The managed controller ran the reviewed image. Ordinary OpenCode retained its pod and image. Both were ready with zero restarts and both original claims remained bound.
 
