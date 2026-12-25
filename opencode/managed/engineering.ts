@@ -1,0 +1,296 @@
+import assert from "node:assert/strict";
+import { Control, grant } from "./control.js";
+import { begin, integrate, record, gates } from "./gates.js";
+import { hash } from "./project.js";
+import {
+  digest,
+  validateTree,
+  canary,
+  type Profile,
+  type Case,
+} from "./candidate.js";
+import type { Runner } from "./runner.js";
+
+function bounded(s: unknown, max = 512): asserts s is string {
+  assert(
+    typeof s === "string" &&
+      s.trim() &&
+      Buffer.byteLength(s) <= max &&
+      !/[\0\uFFFD]/.test(s),
+  );
+}
+function shape(x: object, fields: string[]) {
+  assert.deepEqual(Object.keys(x).sort(), fields.sort(), "invalid response");
+}
+export async function develop(
+  c: Control,
+  runner: Runner,
+  profile: Profile,
+  scenario?: Case,
+) {
+  const base = profile.base,
+    original = profile.files,
+    paths = Object.keys(original);
+  assert.equal(c.current().base, base);
+  const goal = String(c.current().criteria);
+  const readOnly = profile.mode === "inspect";
+  if (readOnly) assert.deepEqual(profile, canary());
+  const ask = async (slot: string, key: string, p: object) =>
+    JSON.parse((await c.ask(slot, key, p)).text);
+  const finish = async (slot: string) => runner.finish?.(c.worker(slot));
+  await c.bootstrap();
+  const plan = await ask("astra", "plan", {
+    action: "plan",
+    goal,
+    base,
+    paths,
+    format: readOnly
+      ? "JSON {criteria:string,investigations:[one question per file in listed order]}. Read only."
+      : "JSON {criteria:string,investigations:[two or three short independent questions]} or {clarify:string}",
+  });
+  if (plan.clarify) {
+    shape(plan, ["clarify"]);
+    bounded(plan.clarify);
+    c.store.run(
+      "UPDATE tasks SET state='clarification' WHERE task=? AND state='open'",
+      c.task,
+    );
+    return { clarification: plan.clarify as string };
+  }
+  shape(plan, ["criteria", "investigations"]);
+  bounded(plan.criteria, 1024);
+  assert(
+    Array.isArray(plan.investigations) &&
+      [2, 3].includes(plan.investigations.length) &&
+      new Set(plan.investigations).size === plan.investigations.length,
+  );
+  for (const q of plan.investigations) bounded(q);
+  if (readOnly) assert.equal(plan.investigations.length, 2);
+  await c.authorise("sol", grant("sol", "evidence"));
+  const consolidate = async (
+    key: string,
+    reports: unknown[],
+    refs: string[],
+  ) => {
+    const brief = await ask("sol", key, {
+      action: "consolidate",
+      goal,
+      reports,
+      refs,
+      format:
+        "JSON {summary:string,disagreement:string,citations:exact refs}. Summarize without quoting reports.",
+    });
+    shape(brief, ["summary", "disagreement", "citations"]);
+    bounded(brief.summary);
+    bounded(brief.disagreement, 256);
+    assert.deepEqual(brief.citations, refs);
+    return brief;
+  };
+  const inspections = [];
+  for (const [n, question] of plan.investigations.entries()) {
+    const slot = "explore-" + n;
+    const inputs = readOnly ? { [paths[n]]: original[paths[n]] } : original;
+    await c.authorise(
+      slot,
+      grant("flash", "blob:" + hash(JSON.stringify(inputs))),
+    );
+    const identity = {
+      task: c.task,
+      attempt: slot,
+      revision: digest(base, inputs),
+    };
+    const read = await ask(slot, "read/" + slot, {
+      action: "workspace",
+      original: inputs,
+      files: inputs,
+      identity,
+    });
+    assert.deepEqual(read, { identity, files: inputs });
+    const report = await ask(slot, "inspect/" + slot, {
+      action: "investigate",
+      goal,
+      question,
+      files: read.files,
+      identity,
+      format:
+        "JSON {file:one exact path,quote:exact excerpt,finding:string,identity:exact identity}",
+    });
+    shape(report, ["file", "quote", "finding", "identity"]);
+    assert.deepEqual(report.identity, identity);
+    bounded(report.finding, 1024);
+    bounded(report.quote, 256);
+    assert(
+      Object.hasOwn(inputs, report.file) &&
+        typeof report.file === "string" &&
+        inputs[report.file].includes(report.quote),
+    );
+    inspections.push(report);
+    await finish(slot);
+  }
+  const brief = await consolidate(
+    "findings",
+    inspections,
+    inspections.map((x) => hash(JSON.stringify(x))),
+  );
+  await c.decision("resolve", { goal, plan, brief });
+  if (readOnly) {
+    c.store.tx(() => {
+      c.open();
+      assert(!c.store.one("SELECT 1 FROM attempts WHERE task=?", c.task));
+      c.store.run("UPDATE tasks SET state='inspected' WHERE task=?", c.task);
+    });
+    return { brief, files: paths };
+  }
+  let feedback = brief,
+    previous = original;
+  for (let number = 1; number <= 9; number++) {
+    const slot = "developer-" + Math.ceil(number / 3);
+    if (number % 3 === 1)
+      await c.authorise(slot, grant("developer", JSON.stringify(paths)));
+    const attempt = begin(c, "try/" + number, slot);
+    const binding = { task: c.task, attempt, revision: digest(base, previous) };
+    const proposal = await ask(slot, "implement/" + number, {
+      action: "implement",
+      goal,
+      criteria: plan.criteria,
+      feedback,
+      files: previous,
+      binding,
+      format:
+        "JSON {binding:exact binding,files:complete updated files with the same paths and trailing newlines}. No commands.",
+    });
+    shape(proposal, ["binding", "files"]);
+    assert.deepEqual(proposal.binding, binding);
+    const files = validateTree(proposal.files, paths),
+      revision = digest(base, files);
+    assert(
+      revision !== binding.revision && revision !== digest(base, original),
+      "unchanged proposal",
+    );
+    integrate(c, revision);
+    const identity = { task: c.task, attempt, revision };
+    const packet = { action: "workspace", identity, original, files };
+    const change = await ask(slot, "patch/" + number, packet);
+    assert.deepEqual(change.identity, identity);
+    bounded(change.patch, 65536);
+    const patch = change.patch as string;
+    const checkSlot = "tester-" + number,
+      reviewSlot = "reviewer-" + number;
+    await c.authorise(checkSlot, grant("tester", revision));
+    const testPacket = {
+      ...packet,
+      patch,
+      test: profile.test,
+      check: profile.check,
+      scenario,
+    };
+    const check = await ask(checkSlot, "test/" + number, testPacket);
+    assert.deepEqual(check.identity, identity);
+    assert(
+      typeof check.passed === "boolean" && /^[a-f0-9]{64}$/.test(check.logHash),
+    );
+    c.store.run(
+      "INSERT INTO runs VALUES(?,?,?,?)",
+      c.task,
+      attempt,
+      revision,
+      JSON.stringify(check),
+    );
+    const assess = async (
+      role: "tester" | "reviewer",
+      worker: string,
+      evidence: string[],
+      data: object,
+    ) => {
+      const verdict = await ask(worker, role + "/report/" + number, {
+        action: "assess",
+        goal,
+        criteria: plan.criteria,
+        identity,
+        evidence,
+        ...data,
+        format:
+          "JSON {task,attempt,revision from identity,outcome:pass or fail,evidence:exact evidence,issues:array of strings empty only for pass,next:short string}",
+      });
+      shape(verdict, [
+        "task",
+        "attempt",
+        "revision",
+        "outcome",
+        "evidence",
+        "issues",
+        "next",
+      ]);
+      if (role === "tester" && !check.passed)
+        assert(verdict.outcome === "fail");
+      record(c, role, verdict, evidence, attempt, worker);
+      await finish(worker);
+      return verdict;
+    };
+    const tested = await assess("tester", checkSlot, [check.logHash], {
+      check,
+      patch,
+    });
+    await c.authorise(reviewSlot, grant("reviewer", revision));
+    const replay = await ask(reviewSlot, "replay/" + number, {
+      ...packet,
+      patch,
+    });
+    assert.deepEqual(replay, { identity, patchHash: hash(patch) });
+    const reviewed = await assess("reviewer", reviewSlot, [hash(patch)], {
+      patch,
+      files,
+    });
+    feedback = await consolidate(
+      "brief/" + number,
+      [change, check, tested, reviewed],
+      [revision, check.logHash, hash(patch)],
+    );
+    if (
+      check.passed &&
+      tested.outcome === "pass" &&
+      reviewed.outcome === "pass"
+    ) {
+      // Fresh, independent verification on a new lease. Never expose hidden tests to the model.
+      const verify = "verify-" + number;
+      await c.authorise(verify, grant("tester", revision));
+      const rerun = await ask(verify, "verify/" + number, testPacket);
+      assert.deepEqual(rerun.identity, identity);
+      assert(rerun.passed === true);
+      await finish(verify);
+      gates(c, revision, attempt);
+      const decision = await c.decision("accept/" + attempt, {
+        goal,
+        identity,
+        feedback,
+        verified: rerun.logHash,
+      });
+      const draft = [
+        "# Managed change",
+        "Human review and merge required.",
+        goal,
+        "Base " + base,
+        "Candidate " + revision,
+        "Tested twice using node --test " + profile.test,
+        "Independent review passed. Astra decision " + decision,
+      ].join("\n\n");
+      c.store.tx(() => {
+        gates(c, revision, attempt);
+        c.store.run("UPDATE attempts SET state='passed' WHERE id=?", attempt);
+        c.store.run("UPDATE tasks SET state='accepted' WHERE task=?", c.task);
+      });
+      await finish(slot);
+      return { revision, patch, draft };
+    }
+    if (tested.outcome !== reviewed.outcome || feedback.disagreement !== "none")
+      await c.decision("resolve/" + number, { identity, feedback });
+    c.store.run(
+      "UPDATE attempts SET state='failed',summary=? WHERE id=?",
+      feedback.summary,
+      attempt,
+    );
+    if (number % 3 === 0) await finish(slot);
+    previous = files;
+  }
+  throw Error("delegation exhausted");
+}

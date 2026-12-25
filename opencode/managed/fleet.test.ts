@@ -84,6 +84,7 @@ test("one backfill, final slot contention and dependency headroom", () => {
   assert.throws(() => demand([item(3)]));
 });
 class Fake implements Cluster {
+  projects = false;
   pods = new Map<string, Pod>();
   sessions = new Map<string, Session>();
   seen = new Map<string, { a: Assignment; r: Receipt }>();
@@ -106,7 +107,10 @@ class Fake implements Cluster {
         podIP: "127.0.0.1",
       },
     });
-    this.sessions.set(uid, new Session(home(), uid, l.generation, l.role));
+    this.sessions.set(
+      uid,
+      new Session(home(), uid, l.generation, l.role, this.projects),
+    );
     if (this.ambiguous) {
       this.ambiguous = false;
       throw Error("connection lost");
@@ -282,3 +286,593 @@ for (const fault of ["budget", "grant", "transport", "lost", "expiry"]) {
     fleet.ledger.close();
   });
 }
+
+import {
+  synthetic,
+  objectives,
+  type Case,
+  type Tree,
+  workspace,
+  digest,
+} from "./candidate.js";
+import { Desk, scope } from "./desk.js";
+import { month } from "./spend.js";
+import { mediated, FlashSender } from "./inference.js";
+import type { Runner } from "./runner.js";
+import { git } from "./project.js";
+import { Local } from "./runner.js";
+import { startServer, model } from "./server.js";
+import { packet } from "./script.js";
+import { comparison, type Observation } from "./comparison.js";
+const observations: Observation[] = [];
+
+function solution(files: Tree, scenario: Case, defect: boolean) {
+  const next = { ...files };
+  if (scenario === "bug") {
+    next["loader.mjs"] =
+      'export const label = "Service"\nexport function port(env, config) { const x = env ?? config ?? 8080; if(!/^[0-9]+$/.test(String(x)) || +x < ' +
+      (defect ? "0" : "1") +
+      ' || +x > 65535) throw Error("Invalid port"); return +x }\n';
+  } else {
+    next["loader.mjs"] = next["loader.mjs"].replace("Service", "Gateway");
+    if (scenario === "multi")
+      for (const file of Object.keys(next))
+        next[file] = next[file]
+          .replace("Service", "Gateway")
+          .replace("8080", "8081");
+  }
+  return next;
+}
+for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
+  test(
+    "offline managed project, correction, replay and reconnect: " + scenario,
+    async (t) => {
+      const { api, fleet, root } = await setup();
+      t.after(() => fleet.ledger.close());
+      api.projects = true;
+      const { profile, path } = synthetic(root);
+      const req = {
+        id: randomUUID(),
+        repo: profile.repo,
+        base: profile.base,
+        objective: objectives[scenario],
+        effort: "medium" as const,
+        criteria: "Preserve overrides",
+      };
+      const turns = new Map<string, string>(),
+        marker = "private-report-" + randomUUID();
+      let sol = 0,
+        attempts = 0;
+      const sessions: Runner = {
+        start: async () => {},
+        status: async () => "ready",
+        cancel: async () => {},
+        cleanup: async () => {},
+        followUp: async (w, id, text) => {
+          if (w.role === "astra") assert(!text.includes(marker));
+          turns.set(id, text);
+        },
+        result: async (w, id) => {
+          const p = JSON.parse(turns.get(id)!.slice(3));
+          if (w.role === "sol") {
+            if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
+            return {
+              id: randomUUID(),
+              text: JSON.stringify({
+                summary: "Check boundaries",
+                disagreement: "none",
+                citations: p.refs,
+              }),
+            };
+          }
+          assert.equal(w.role, "astra");
+          assert.equal(w.effort, req.effort);
+          return {
+            id: randomUUID(),
+            text: JSON.stringify(
+              p.action === "plan"
+                ? {
+                    criteria: req.criteria,
+                    investigations: ["Inspect inputs", "Inspect defaults"],
+                  }
+                : { approve: p.payload },
+            ),
+          };
+        },
+      };
+      async function flash(text: string) {
+        const p = JSON.parse(text.slice(3));
+        const reply = (v: object) => ({
+          id: randomUUID(),
+          text: JSON.stringify(v),
+        });
+        if (p.action === "investigate")
+          return reply({
+            file: "loader.mjs",
+            quote: "export",
+            finding: marker,
+            identity: p.identity,
+          });
+        if (p.action === "implement")
+          return reply({
+            binding: p.binding,
+            files: solution(profile.files, scenario, !attempts++),
+          });
+        assert.equal(p.action, "assess");
+        const pass = p.check ? p.check.passed : true;
+        return reply({
+          ...p.identity,
+          evidence: p.evidence,
+          outcome: pass ? "pass" : "fail",
+          issues: pass ? [] : ["invalid zero"],
+          next: "Review",
+        });
+      }
+      let principals = sessions;
+      if (scenario === "trivial" && process.env.NODE_ENV !== "production") {
+        const site = await startServer(home(), (b) => {
+          const p = packet(b);
+          if (b.model === model("astra").id) {
+            assert(!JSON.stringify(b).includes(marker));
+            assert.equal(b.reasoning?.effort, "medium");
+            if (p.action === "plan")
+              return JSON.stringify({
+                criteria: req.criteria,
+                investigations: ["Inputs", "Defaults"],
+              });
+            assert.equal(p.action, "decide");
+            return JSON.stringify({ approve: p.payload });
+          }
+          assert.equal(b.model, model("sol").id);
+          assert.equal(p.action, "consolidate");
+          if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
+          return JSON.stringify({
+            summary: "Check boundaries",
+            disagreement: "none",
+            citations: p.refs,
+          });
+        });
+        t.after(site.close);
+        principals = new Local(site);
+      }
+      const desk: Desk = new Desk(fleet, [
+        {
+          profile,
+          scenario,
+          runner: () => {
+            const sender = new FlashSender(
+              desk.spend,
+              () => "offline",
+              async (_url, init) => {
+                const response = await flash(
+                  JSON.parse(String(init?.body)).messages[1].content,
+                );
+                return Response.json({
+                  model: "deepseek-flash",
+                  id: response.id,
+                  usage: { prompt_tokens: 12, completion_tokens: 5 },
+                  choices: [
+                    {
+                      finish_reason: "stop",
+                      message: { role: "assistant", content: response.text },
+                    },
+                  ],
+                });
+              },
+            );
+            return mediated(
+              principals,
+              fleet.runner(),
+              sender.managed.bind(sender),
+            );
+          },
+        },
+      ]);
+      assert.throws(() => desk.submit(req));
+      const now = Date.now(),
+        zone = "Asia/Singapore",
+        end = now + 180000;
+      desk.spend.provision({
+        zone,
+        period: month(now, zone),
+        externalFen: 0,
+        validUntil: end,
+        evidence: "double",
+        isolated: true,
+        currency: "CNY",
+        miss: 200,
+        generated: 800,
+        priceUntil: end,
+      });
+      desk.spend.approve({
+        id: req.id,
+        kind: "managed",
+        scope: scope(req, profile),
+        effort: req.effort,
+        start: now,
+        end,
+        calls: 50,
+        fen: 2000,
+        approval: "offline",
+      });
+      assert.throws(() => desk.submit({ ...req, objective: "different" }));
+      assert.equal(desk.submit(req), req.id);
+      assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
+      const app = new Hosted(root, fleet, desk);
+      let started = Date.now(),
+        peak = 0,
+        completed = 0;
+      const sample = {
+        domain: "offline" as const,
+        scenario,
+        base: profile.base,
+        criteria: req.objective,
+        checks: ["patch replay", "project tests"],
+        regressions: null,
+        queueMs: null,
+        interventions: 0,
+        inputTokens: null,
+        outputTokens: null,
+        subscription: null,
+        actualFen: 0,
+        heldFen: 0,
+        peakGB: null,
+      };
+      for (let n = 0; n < 4000; n++) {
+        await app.tick();
+        await wait(12);
+        const job = desk.status().jobs[0];
+        peak = Math.max(peak, app.status().allocatedGB);
+        const attempt = job.attempts[completed];
+        if (attempt && ["passed", "failed"].includes(String(attempt.state))) {
+          const finished = Date.now(),
+            ok = attempt.state === "passed";
+          observations.push({
+            ...sample,
+            arm: "hybrid",
+            attempt: completed + 1,
+            retries: completed,
+            elapsedMs: finished - started,
+            peakGB: peak,
+            outcome: ok ? "accepted" : "failed",
+            checks: ok
+              ? [...sample.checks, "independent review", "fresh test"]
+              : ["patch replay"],
+            models: ["Astra double", "Sol double", "Flash double"],
+          });
+          completed++;
+          started = finished;
+          peak = 0;
+        }
+        if (
+          !["queued", "running"].includes(String(job.state)) &&
+          !api.pods.size
+        )
+          break;
+      }
+      const j = desk.status().jobs[0];
+      assert.equal(j.state, "accepted", JSON.stringify(j));
+      assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);
+      assert.equal(j.money.held, 213 * (2 + 3 * attempts));
+      if (scenario === "bug") assert.equal(j.checks[0].passed, 0);
+      assert.equal(j.workers.filter((w) => w.role === "developer").length, 1);
+      assert.equal(j.workers.filter((w) => w.role === "flash").length, 2);
+      assert.equal(
+        j.workers.filter((w) => w.role === "reviewer").length,
+        attempts,
+      );
+      assert(
+        j.result.patch.includes("loader.mjs") &&
+          j.result.draft.includes(j.result.revision),
+      );
+      assert.equal(api.pods.size, 0);
+      assert.equal(fleet.ledger.exposure(), 0);
+      assert.deepEqual(new Desk(fleet).status().jobs[0], j);
+      // Single-model control arms only see scoped bytes and never receive a Control.
+      for (const arm of ["astra-only", "flash-only"] as const) {
+        const start = Date.now();
+        const files = solution(profile.files, scenario, false),
+          identity = {
+            task: arm,
+            attempt: arm,
+            revision: digest(profile.base, files),
+          };
+        const packet = {
+          action: "workspace" as const,
+          original: profile.files,
+          files,
+          identity,
+        };
+        const change = workspace(home(), "developer", profile.base, packet);
+        assert("patch" in change);
+        const test = workspace(home(), "tester", profile.base, {
+          ...packet,
+          patch: change.patch,
+          test: profile.test,
+          check: profile.check,
+          scenario,
+        });
+        assert("passed" in test && test.passed);
+        assert.equal(identity.revision, j.result.revision);
+        observations.push({
+          ...sample,
+          arm,
+          attempt: 1,
+          retries: 0,
+          elapsedMs: Date.now() - start,
+          outcome: "accepted",
+          models: [arm + " double"],
+        });
+      }
+      assert.equal(completed, attempts);
+      for (const row of observations.filter((x) => x.scenario === scenario))
+        t.diagnostic(JSON.stringify(row));
+      if (new Set(observations.map((x) => x.scenario)).size === 3) {
+        const totals = comparison(observations);
+        assert(totals.every((x) => x.accepted === 3 && x.fenPerAccepted === 0));
+        t.diagnostic(JSON.stringify(totals));
+      }
+      assert.equal(git(path, "rev-parse", "HEAD").trim(), profile.base);
+      assert.equal(git(path, "status", "--porcelain"), "");
+    },
+  );
+}
+
+test("development migration on a disposable Phase 3 copy preserves simulated holds, cancels and fences interrupted jobs", async (t) => {
+  const dir = home(),
+    original = join(dir, "phase3.db"),
+    copy = join(dir, "migration.db");
+  const { copyFileSync, readFileSync } = await import("node:fs");
+  const legacy = new Fleet(original, new Fake(), image);
+  legacy.ledger.reserve("uncertain", "stub-deepseek", 2);
+  legacy.db.run(
+    "INSERT INTO jobs VALUES('historical','medium','normal',1,2,'cancelled')",
+  );
+  legacy.ledger.close();
+  const before = readFileSync(original);
+  copyFileSync(original, copy);
+  const fleet = new Fleet(copy, new Fake(), image);
+  const desk = new Desk(fleet);
+  assert.equal(fleet.ledger.exposure(), 2);
+  assert.equal(fleet.db.one("SELECT count(*) n FROM liability")?.n, 0);
+  assert.equal(
+    fleet.db.one("SELECT state FROM inference_policy")?.state,
+    "paused",
+  );
+  for (const id of ["cancel", "interrupt"]) {
+    fleet.db.run(
+      "INSERT INTO development VALUES(?,?,?,'running',?,NULL)",
+      id,
+      id,
+      JSON.stringify({ id }),
+      Date.now(),
+    );
+    fleet.db.run(
+      "INSERT INTO allowances VALUES(?,?,0)",
+      id,
+      JSON.stringify({ end: Date.now() + 10000 }),
+    );
+    fleet.db.run(
+      "INSERT INTO liability VALUES(?,?,?,0,'{}','{}',75,NULL,NULL,NULL,'uncertain',NULL)",
+      id,
+      id,
+      "2026-12",
+    );
+  }
+  desk.close("cancel");
+  fleet.ledger.close();
+  const reopened = new Fleet(copy, new Fake(), image);
+  t.after(() => reopened.ledger.close());
+  const app = new Hosted(dir, reopened);
+  await app.tick();
+  const rows = app.desk.status().jobs;
+  assert.deepEqual(rows.map((r) => r.state).sort(), [
+    "cancelled",
+    "interrupted",
+  ]);
+  assert(rows.every((r) => r.money.held === 75 && r.money.calls === 1));
+  assert.equal(
+    reopened.db.one("SELECT count(*) n FROM allowances WHERE cancelled=0")?.n,
+    0,
+  );
+  assert.equal(reopened.leases().length, 0);
+  assert.equal(reopened.ledger.exposure(), 2);
+  assert.equal(app.status().jobs[0].error, "cancelled");
+  assert.deepEqual(readFileSync(original), before);
+});
+
+import { canary, canaryFile, canaryObjective } from "./candidate.js";
+import { serve } from "./hosted.js";
+import { once } from "node:events";
+
+test("hosted read-only canary fences data, survives client disconnect, and issues exactly two Flash requests", async (t) => {
+  const { fleet, root, api } = await setup();
+  t.after(() => fleet.ledger.close());
+  const profile = canary();
+  assert(!api.projects);
+  assert(!canaryFile(profile.base, profile.files));
+  assert(!canaryFile(profile.base, { "guide.txt": "other content" }));
+  const req = {
+    id: randomUUID(),
+    repo: profile.repo,
+    base: profile.base,
+    objective: canaryObjective,
+    effort: "low" as const,
+    criteria: "",
+  };
+  const sent: string[] = [],
+    seen: string[] = [];
+  const marker = "raw-" + randomUUID();
+  const answer = (p: ReturnType<typeof packet>) => {
+    if (p.action === "plan")
+      return {
+        criteria: "Cite both sources",
+        investigations: ["Read the guide", "Read the configuration"],
+      };
+    if (p.action === "consolidate") {
+      assert.equal(p.reports.length, 2);
+      assert(p.reports.every((r: { finding: string }) => r.finding === marker));
+      return {
+        citations: p.refs,
+        summary: "The ports differ.",
+        disagreement: "8142 versus 9073",
+      };
+    }
+    assert(p.action === "decide" && !JSON.stringify(p).includes(marker));
+    return { approve: p.payload };
+  };
+  const replies = new Map<string, string>();
+  let principals: Runner = {
+    start: async () => {},
+    status: async () => "ready",
+    cancel: async () => {},
+    cleanup: async () => {},
+    followUp: async (w, id, text) => {
+      seen.push(w.role);
+      replies.set(id, JSON.stringify(answer(JSON.parse(text.slice(3)))));
+    },
+    result: async (_w, id) => ({ id: randomUUID(), text: replies.get(id)! }),
+  };
+  if (process.env.NODE_ENV !== "production") {
+    const site = await startServer(home(), (b) => {
+      const p = packet(b);
+      const role = p.action === "consolidate" ? "sol" : "astra";
+      assert.equal(b.model, model(role).id);
+      if (role === "astra") {
+        assert.equal(b.reasoning?.effort, "low");
+        assert(!JSON.stringify(b).includes(marker));
+      }
+      seen.push(role);
+      return JSON.stringify(answer(p));
+    });
+    t.after(site.close);
+    principals = new Local(site);
+  }
+  const desk: Desk = new Desk(fleet, [
+    {
+      profile,
+      runner: () => {
+        const sender = new FlashSender(
+          desk.spend,
+          () => "double",
+          async (_url, init) => {
+            const body = JSON.parse(String(init!.body)),
+              msg = JSON.parse(body.messages[1].content.slice(3));
+            assert.equal(msg.action, "investigate");
+            assert(canaryFile(profile.base, msg.files));
+            const [file] = Object.keys(msg.files);
+            sent.push(file);
+            const content = JSON.stringify({
+              file,
+              quote: msg.files[file].trim(),
+              finding: marker,
+              identity: msg.identity,
+            });
+            return Response.json({
+              id: randomUUID(),
+              model: "deepseek-flash",
+              usage: { prompt_tokens: 15, completion_tokens: 10 },
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: { role: "assistant", content },
+                },
+              ],
+            });
+          },
+        );
+        return mediated(
+          principals,
+          fleet.runner(),
+          sender.managed.bind(sender),
+        );
+      },
+    },
+  ]);
+  const now = Date.now(),
+    zone = "Asia/Singapore",
+    end = now + 120000;
+  desk.spend.provision({
+    zone,
+    period: month(now, zone),
+    externalFen: 0,
+    validUntil: end,
+    evidence: "offline",
+    isolated: true,
+    currency: "CNY",
+    miss: 200,
+    generated: 800,
+    priceUntil: end,
+  });
+  desk.spend.approve({
+    id: req.id,
+    kind: "managed",
+    scope: scope(req, profile),
+    effort: req.effort,
+    start: now,
+    end,
+    calls: 8,
+    fen: 426,
+    approval: "offline",
+  });
+  const app = new Hosted(root, fleet, desk),
+    origin = "https://fixture.example.invalid";
+  async function client() {
+    const server = serve(app, "offline", origin);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    assert(addr && typeof addr === "object");
+    const url = "http://127.0.0.1:" + addr.port + "/managed/development";
+    const headers = {
+      authorization:
+        "Basic " + Buffer.from("opencode:offline").toString("base64"),
+      "content-type": "application/json",
+      "x-managed": "development",
+      origin,
+    };
+    return {
+      close: () => {
+        server.close();
+        server.closeAllConnections();
+      },
+      status: async () => (await fetch(url, { headers })).json(),
+      submit: (body: object) =>
+        fetch(url + "/submit", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        }),
+    };
+  }
+  const first = await client();
+  t.after(first.close);
+  assert.equal(
+    (await first.submit({ ...req, criteria: "edit files" })).status,
+    409,
+  );
+  assert.equal((await first.submit(req)).status, 200);
+  first.close();
+  for (let n = 0; n < 3000; n++) {
+    await app.tick();
+    await wait(12);
+    if (desk.status().jobs[0].state !== "running" && !api.pods.size) break;
+  }
+  const second = await client();
+  t.after(second.close);
+  assert.equal((await second.submit({ ...req, id: randomUUID() })).status, 200);
+  const status = await second.status();
+  assert.equal(status.jobs.length, 1);
+  const [job] = status.jobs;
+  assert.equal(job.state, "inspected");
+  assert.deepEqual(sent, Object.keys(profile.files));
+  assert.deepEqual(seen, ["astra", "astra", "astra", "astra", "sol", "astra"]);
+  assert.deepEqual(job.attempts, []);
+  assert(!job.result.patch);
+  assert.equal(job.result.brief.citations.length, 2);
+  assert(!JSON.stringify(job).includes(marker));
+  assert.equal(api.sessions.size, 2);
+  assert.equal(api.pods.size, 0);
+  assert.deepEqual(job.money, { calls: 2, actual: 0, held: 426 });
+  assert.equal(fleet.ledger.exposure(), 0);
+});

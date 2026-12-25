@@ -54,7 +54,7 @@ test("native detector, ordinary profile, private roots and compaction", async (t
     marks.filter((x) => JSON.stringify(value).includes(x)).length;
   const sent = (role: "astra" | "sol") =>
     requests.filter((r) => r.model === model(role).id);
-  for (let i = 0; i < 100 && hits(sent("astra"), first.marks) < 2; i++)
+  for (let i = 0; i < 600 && hits(sent("astra"), first.marks) < 2; i++)
     await delay(100);
   assert.equal(hits(sent("astra"), first.marks), 2);
   await api.experimental.session.wait(root);

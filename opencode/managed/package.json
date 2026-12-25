@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "regression": "npm run check && npm run lint && npm test && node --test ../deploy/admission.test.mjs && npm run demo",
     "build": "tsc",
     "check": "tsc --noEmit",
     "lint": "prettier --check *.ts",

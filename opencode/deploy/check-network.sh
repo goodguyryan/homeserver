@@ -4,7 +4,7 @@ set -eu
 ctx=$1
 cluster=$2
 node=$3
-image=ghcr.io/goodguyryan/homeserver-opencode@sha256:ee52a0c0bb6e3a6d402cc9abe624e01aac121a8d8122337e70dde3016fdbc9ab
+image=ghcr.io/goodguyryan/homeserver-opencode@sha256:8be193536a426f3f942a786cce2f5a64e36e10925c515664a9de46fffde57851
 k() { kubectl --context "$ctx" --namespace opencode --request-timeout=10s "$@"; }
 case "$ctx:$node" in
   kubernetes-admin@kubernetes:k8-worker[12])
@@ -21,21 +21,42 @@ case "$ctx:$node" in
   *) exit 2 ;;
 esac
 test "$(k get ns kube-system -o jsonpath='{.metadata.uid}')" = "$cluster"
-test "$(k get pods -l app=scripted-controller -o jsonpath='{.items[*].status.containerStatuses[*].imageID}')" = "$image"
+actual=$(k get pods -l app=scripted-controller -o jsonpath='{.items[*].status.containerStatuses[*].imageID}')
+echo "Controller image $actual"
+test "$actual" = "$image"
 test "$(k get pvc scripted-state -o jsonpath='{.status.phase}')" = Bound
+# Recheck durable state immediately before probes, even if the operator's
+# report predates the rollout. An unknown schema fails closed.
+if [ "$ctx" = kubernetes-admin@kubernetes ]; then
+  k exec deploy/scripted-controller -- node -e '
+    const db = new (require("node:sqlite").DatabaseSync)("/state/tasks.db",{readOnly:true})
+    const assert = require("node:assert/strict")
+    assert.equal(db.prepare("SELECT enabled FROM switch").get().enabled,0)
+    assert(["paused","disabled"].includes(db.prepare("SELECT state FROM inference_policy").get().state))
+    assert(!db.prepare("SELECT 1 FROM jobs WHERE finished IS NULL").get())
+    assert(!db.prepare("SELECT 1 FROM development WHERE state IN (?,?)").get("queued","running"))
+    assert(!db.prepare("SELECT 1 FROM leases WHERE released IS NULL").get())
+    db.close()'
+fi
 w() { kubectl --context "$ctx" --namespace opencode-workers --request-timeout=10s "$@"; }
 workers=$(w get pods -o name)
 test -z "$workers"
 w get quota worker-pool
 test "$(w get quota worker-pool -o jsonpath='{.status.hard.requests\.memory} {.status.hard.limits\.memory} {.status.used.requests\.memory} {.status.used.limits\.memory}')" = '20G 20G 0 0'
 w get networkpolicy private-workers -o jsonpath='{.spec}{"\n"}'
+test "$(w get networkpolicy -o name)" = networkpolicy.networking.k8s.io/private-workers
+test "$(w get networkpolicy private-workers -o jsonpath='{.spec.podSelector} {.spec.policyTypes[*]} {.spec.egress[*]}')" = '{} Ingress Egress '
+test "$(w get networkpolicy private-workers -o jsonpath='{.spec.ingress[*].from[*].namespaceSelector.matchLabels.kubernetes\.io/metadata\.name} {.spec.ingress[*].from[*].podSelector.matchLabels.app} {.spec.ingress[*].ports[*].port}')" = 'opencode scripted-controller 8081'
+test "$(w get sa scripted-worker -o jsonpath='{.automountServiceAccountToken}')" = false
+test "$(w get validatingadmissionpolicy opencode-scripted-workers -o jsonpath='{.spec.failurePolicy}')" = Fail
+test "$(w get validatingadmissionpolicybinding opencode-scripted-workers -o jsonpath='{.spec.validationActions[*]}')" = Deny
 for permission in 'create pods' 'create jobs.batch' 'get secrets'; do
   answer=$(w auth can-i $permission --as=system:serviceaccount:opencode-workers:scripted-worker) && exit 1
   test "$answer" = no
   echo "Worker denied $permission"
 done
 
-# Two tokenless pods without any application label. Only the random
+# Three tokenless pods without any application label. Only the random
 # probe label can match a temporary policy. Never target another pod.
 run=oc-net-$(od -An -N8 -tx1 /dev/urandom | tr -d ' ')
 echo "Network check $run on $node"
@@ -49,6 +70,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 pod() {
+  entry='[node, "-e"]'
+  if [ "$1" = isolated ]; then entry='["/isolate", node, "-e"]'; fi
   k create -f - <<EOF
 apiVersion: v1
 kind: Pod
@@ -69,7 +92,7 @@ spec:
   containers:
     - name: probe
       image: $image
-      command: [node, "-e"]
+      command: $entry
       args:
         - |
           $2
@@ -81,6 +104,36 @@ spec:
         allowPrivilegeEscalation: false
         capabilities: {drop: [ALL]}
 EOF
+  if [ "$1" = isolated ]; then
+    # This is a one-shot check. Ready can precede Node startup or be
+    # missed altogether. Require its terminal result and exact evidence.
+    for i in $(seq 1 30); do
+      state=$(k get pod "$run-isolated" -o jsonpath='{.status.phase} {.status.containerStatuses[0].state.terminated.exitCode} {.status.containerStatuses[0].state.terminated.reason} {.status.containerStatuses[0].state.waiting.reason}')
+      case "$state" in
+        Succeeded*|Failed*) break ;;
+      esac
+      sleep 1
+    done
+    echo "Isolation probe $node status $state"
+    case "$state" in
+      'Succeeded 0 '*) ;;
+      'Failed 41 '*) echo "Isolation failed. Unexpected token, provider variable or state mount."; return 1 ;;
+      'Failed 42 '*) echo "Isolation failed. Outbound connection succeeded."; return 1 ;;
+      'Failed 43 '*) echo "Isolation inconclusive. Connection failed without EPERM."; return 1 ;;
+      'Failed 44 '*) echo "Isolation inconclusive. Connection timed out."; return 1 ;;
+      *) echo "Isolation probe did not complete successfully."; return 1 ;;
+    esac
+    for i in 1 2 3 4 5; do
+      marker=$(k logs "$run-isolated" -c probe --limit-bytes=128) || return 1
+      case "$marker" in
+        'isolated EPERM') return 0 ;;
+        '') sleep 1 ;;
+        *) echo "Unexpected isolation evidence. Keep admissions paused."; return 1 ;;
+      esac
+    done
+    echo "Isolation result missing after completion. Keep admissions paused."
+    return 1
+  fi
   k wait --for=condition=Ready "pod/$run-$1" --timeout=30s
 }
 deny() {
@@ -116,6 +169,12 @@ ip=$(k get pod "$run-server" -o jsonpath='{.status.podIP}')
 printf '%s\n' "$ip" | grep -Eq '^10\.([0-9]{1,3}\.){2}[0-9]{1,3}$'
 pod client "setInterval(()=>{const s=require('net').connect(18081,'$ip');s.setTimeout(850,()=>{s.destroy();console.log('timeout')});s.on('error',e=>console.log(e.code));s.once('data',b=>{s.destroy();console.log(b.toString()==='$run'?'ok':'wrong')})},1000)"
 expect ok baseline
+# A separate tokenless peer uses the exact production filter on this node.
+# No NetworkPolicy selects it. Require EPERM from the first connect while
+# the ordinary client is successfully receiving the server's run marker.
+pod isolated "const fs=require('fs');if(fs.existsSync('/var/run/secrets/kubernetes.io/serviceaccount/token')||fs.existsSync('/state')||Object.keys(process.env).some(k=>/PASSWORD|API_KEY|AUTH_TOKEN/.test(k)))process.exit(41);require('net').connect(18081,'$ip').setTimeout(3000,()=>process.exit(44)).on('connect',()=>process.exit(42)).on('error',e=>{if(e.code!=='EPERM')process.exit(43);console.log('isolated EPERM')})"
+echo "Immediate /isolate denial EPERM on $node, no token, provider key variables or state mount"
+expect ok control
 for pair in 'client Egress' 'server Ingress'; do
   set -- $pair
   deny "$1" "$2"

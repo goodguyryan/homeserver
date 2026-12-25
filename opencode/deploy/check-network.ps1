@@ -7,7 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $report = Get-Content -Raw -LiteralPath $Preflight
 if ($report -notmatch '^Admin host k8-cp1, context kubernetes-admin@kubernetes\s' -or
-    $report -notmatch 'Read-only preflight finished\s*$') { throw 'Expected a complete preflight from the verified admin host' }
+    $report -notmatch '(?m)^Read-only preflight finished\r?$' -or
+    $report -notmatch '(Read-only preflight finished|Managed inventory complete\. No inference or transport attestation\.)\s*$') {
+    throw 'Expected a complete preflight from the verified admin host'
+}
 if ($report -notmatch '(?m)^kube-system\s+([0-9a-f-]{36})\s') { throw 'Missing cluster identity' }
 $cluster = [guid]$Matches[1]
 if ($report -notmatch '(?m)^([0-9a-f-]{36})\s+pvc-\1\s+Bound\s') { throw 'Missing bound claim identity' }

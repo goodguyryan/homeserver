@@ -9,12 +9,14 @@ import { repository } from "./repository.js";
 import { manage } from "./workflow.js";
 import { exportCandidate } from "./entry.js";
 import { body } from "./contract.js";
+import { Desk } from "./desk.js";
 
 export class Hosted {
   private running = new Set<string>();
   constructor(
     readonly root: string,
     readonly fleet: Fleet,
+    readonly desk = new Desk(fleet),
   ) {}
   submit(request: string, effort: string, mode: string) {
     assert(
@@ -43,6 +45,7 @@ export class Hosted {
   async tick() {
     const f = this.fleet;
     await f.reconcile();
+    this.desk.tick();
     if (!f.ready) return;
     for (const job of f.db.all(
       "SELECT * FROM jobs WHERE finished IS NULL ORDER BY rowid",
@@ -179,6 +182,8 @@ export function serve(host: Hosted, password: string, origin: string) {
       }
       let result;
       if (req.method === "GET" && url === "/status") result = host.status();
+      else if (req.method === "GET" && url === "/development")
+        result = host.desk.status();
       else {
         const site =
           origin === "tailscale" ? "https://" + req.headers.host : origin;
@@ -188,11 +193,19 @@ export function serve(host: Hosted, password: string, origin: string) {
           req.method === "POST" &&
             req.headers.origin === site &&
             req.headers["content-type"] === "application/json" &&
-            req.headers["x-fixture"] === "scripted",
+            (url.startsWith("/development/")
+              ? req.headers["x-managed"] === "development"
+              : req.headers["x-fixture"] === "scripted"),
         );
         const data = await body(req, 4096);
         const f = host.fleet;
-        if (url === "/submit")
+        if (url === "/development/submit")
+          result = { id: host.desk.submit(data) };
+        else if (url === "/development/cancel") host.desk.close(data.id);
+        else if (url === "/development/pause") host.desk.spend.stop("paused");
+        else if (url === "/development/disable")
+          host.desk.spend.stop("disabled");
+        else if (url === "/submit")
           result = { id: host.submit(data.request, data.effort, data.mode) };
         else if (url === "/resolve") {
           assert(data.confirmed === true);
