@@ -303,6 +303,8 @@ import { git } from "./project.js";
 import { Local } from "./runner.js";
 import { startServer, model } from "./server.js";
 import { packet } from "./script.js";
+import { comparison, type Observation } from "./comparison.js";
+const observations: Observation[] = [];
 
 function solution(files: Tree, scenario: Case, defect: boolean) {
   const next = { ...files };
@@ -497,10 +499,51 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       assert.equal(desk.submit(req), req.id);
       assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
       const app = new Hosted(root, fleet, desk);
+      let started = Date.now(),
+        peak = 0,
+        completed = 0;
+      const sample = {
+        domain: "offline" as const,
+        scenario,
+        base: profile.base,
+        criteria: req.objective,
+        checks: ["patch replay", "project tests"],
+        regressions: null,
+        queueMs: null,
+        interventions: 0,
+        inputTokens: null,
+        outputTokens: null,
+        subscription: null,
+        actualFen: 0,
+        heldFen: 0,
+        peakGB: null,
+      };
       for (let n = 0; n < 4000; n++) {
         await app.tick();
         await wait(12);
         const job = desk.status().jobs[0];
+        peak = Math.max(peak, app.status().allocatedGB);
+        const attempt = job.attempts[completed];
+        if (attempt && ["passed", "failed"].includes(String(attempt.state))) {
+          const finished = Date.now(),
+            ok = attempt.state === "passed";
+          observations.push({
+            ...sample,
+            arm: "hybrid",
+            attempt: completed + 1,
+            retries: completed,
+            elapsedMs: finished - started,
+            peakGB: peak,
+            outcome: ok ? "accepted" : "failed",
+            checks: ok
+              ? [...sample.checks, "independent review", "fresh test"]
+              : ["patch replay"],
+            models: ["Astra double", "Sol double", "Flash double"],
+          });
+          completed++;
+          started = finished;
+          peak = 0;
+        }
         if (
           !["queued", "running"].includes(String(job.state)) &&
           !api.pods.size
@@ -526,7 +569,8 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       assert.equal(fleet.ledger.exposure(), 0);
       assert.deepEqual(new Desk(fleet).status().jobs[0], j);
       // Single-model control arms only see scoped bytes and never receive a Control.
-      for (const arm of ["astra-only", "flash-only"]) {
+      for (const arm of ["astra-only", "flash-only"] as const) {
+        const start = Date.now();
         const files = solution(profile.files, scenario, false),
           identity = {
             task: arm,
@@ -550,9 +594,89 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
         });
         assert("passed" in test && test.passed);
         assert.equal(identity.revision, j.result.revision);
+        observations.push({
+          ...sample,
+          arm,
+          attempt: 1,
+          retries: 0,
+          elapsedMs: Date.now() - start,
+          outcome: "accepted",
+          models: [arm + " double"],
+        });
+      }
+      assert.equal(completed, attempts);
+      for (const row of observations.filter((x) => x.scenario === scenario))
+        t.diagnostic(JSON.stringify(row));
+      if (new Set(observations.map((x) => x.scenario)).size === 3) {
+        const totals = comparison(observations);
+        assert(totals.every((x) => x.accepted === 3 && x.fenPerAccepted === 0));
+        t.diagnostic(JSON.stringify(totals));
       }
       assert.equal(git(path, "rev-parse", "HEAD").trim(), profile.base);
       assert.equal(git(path, "status", "--porcelain"), "");
     },
   );
 }
+
+test("development migration on a disposable Phase 3 copy preserves simulated holds, cancels and fences interrupted jobs", async (t) => {
+  const dir = home(),
+    original = join(dir, "phase3.db"),
+    copy = join(dir, "migration.db");
+  const { copyFileSync, readFileSync } = await import("node:fs");
+  const legacy = new Fleet(original, new Fake(), image);
+  legacy.ledger.reserve("uncertain", "stub-deepseek", 2);
+  legacy.db.run(
+    "INSERT INTO jobs VALUES('historical','medium','normal',1,2,'cancelled')",
+  );
+  legacy.ledger.close();
+  const before = readFileSync(original);
+  copyFileSync(original, copy);
+  const fleet = new Fleet(copy, new Fake(), image);
+  const desk = new Desk(fleet);
+  assert.equal(fleet.ledger.exposure(), 2);
+  assert.equal(fleet.db.one("SELECT count(*) n FROM liability")?.n, 0);
+  assert.equal(
+    fleet.db.one("SELECT state FROM inference_policy")?.state,
+    "paused",
+  );
+  for (const id of ["cancel", "interrupt"]) {
+    fleet.db.run(
+      "INSERT INTO development VALUES(?,?,?,'running',?,NULL)",
+      id,
+      id,
+      JSON.stringify({ id }),
+      Date.now(),
+    );
+    fleet.db.run(
+      "INSERT INTO allowances VALUES(?,?,0)",
+      id,
+      JSON.stringify({ end: Date.now() + 10000 }),
+    );
+    fleet.db.run(
+      "INSERT INTO liability VALUES(?,?,?,0,'{}','{}',75,NULL,NULL,NULL,'uncertain',NULL)",
+      id,
+      id,
+      "2026-12",
+    );
+  }
+  desk.close("cancel");
+  fleet.ledger.close();
+  const reopened = new Fleet(copy, new Fake(), image);
+  t.after(() => reopened.ledger.close());
+  const app = new Hosted(dir, reopened);
+  await app.tick();
+  const rows = app.desk.status().jobs;
+  assert.deepEqual(rows.map((r) => r.state).sort(), [
+    "cancelled",
+    "interrupted",
+  ]);
+  assert(rows.every((r) => r.money.held === 75 && r.money.calls === 1));
+  assert.equal(
+    reopened.db.one("SELECT count(*) n FROM allowances WHERE cancelled=0")?.n,
+    0,
+  );
+  assert.equal(reopened.leases().length, 0);
+  assert.equal(reopened.ledger.exposure(), 2);
+  assert.equal(app.status().jobs[0].error, "cancelled");
+  assert.deepEqual(readFileSync(original), before);
+});

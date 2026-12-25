@@ -208,8 +208,11 @@ export class Spend {
               fallback: false,
             },
       );
+      // A connection label supplied by an adapter cannot prove the native
+      // OpenCode wire route. Keep subscription dispatch sealed until it can.
+      assert(paid, "native subscription transport not attested");
       // Reserve full context at cache-miss peak. No tokenizer estimate or cache discount.
-      const held = paid ? integer(this.maximum(f)) : 0;
+      const held = integer(this.maximum(f));
       const r = this.totals(i.run);
       const used = Number(
         this.db.one(
@@ -250,7 +253,7 @@ export class Spend {
     const encoded = JSON.stringify(usage);
     assert(
       this.db.run(
-        "UPDATE liability SET usage=?,outcome='answered' WHERE id=? AND (usage IS NULL OR usage=?)",
+        "UPDATE liability SET usage=?,outcome=CASE WHEN actual IS NULL THEN 'answered' ELSE outcome END WHERE id=? AND (usage IS NULL OR usage=?)",
         encoded,
         id,
         encoded,

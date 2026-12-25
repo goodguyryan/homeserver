@@ -124,6 +124,7 @@ if (!isMainThread) {
       assert.throws(() => s.provision({ ...f, ...bad } as Funding));
     s.provision({ ...f, externalFen: 0, priceUntil: start + 100 });
     for (const drift of [
+      {},
       { entitled: false },
       { fallback: true },
       { transport: "other" },
@@ -179,6 +180,14 @@ if (!isMainThread) {
     s.cancel(a.id);
     s.settle(i.id, 12, "receipt");
     s.settle(i.id, 12, "receipt");
+    const usage = { input: 21, output: 4, providerID: "late" };
+    s.observe(i.id, usage);
+    s.observe(i.id, usage);
+    assert.equal(
+      s.db.one("SELECT outcome FROM liability WHERE id=?", i.id)?.outcome,
+      "settled",
+    );
+    assert.throws(() => s.observe(i.id, { ...usage, output: 5 }));
     assert.deepEqual(s.totals(a.id), { calls: 1, actual: 12, held: 0 });
     assert.throws(() => s.dispatch({ ...i, id: "new" }, route, send));
     await s.dispatch({ ...i, id: "new", run: "second" }, route, send);
