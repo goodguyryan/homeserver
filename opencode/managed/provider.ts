@@ -24,6 +24,7 @@ import { Sender } from "./relay.js";
 import { FlashSender, inspectConnections } from "./inference.js";
 import {
   approveCanary,
+  inventory,
   authority,
   callbacks,
   connection,
@@ -183,6 +184,10 @@ export async function run(command: string, effort = "low") {
     spend.stop("paused");
     return;
   }
+  if (command === "inventory") {
+    console.log(JSON.stringify(await inventory(spend, key())));
+    return;
+  }
   if (command === "settle") {
     const { id, fen, receipt } = await input();
     assert(typeof id === "string" && typeof receipt === "string");
@@ -197,7 +202,7 @@ export async function run(command: string, effort = "low") {
           "SELECT 1 FROM sqlite_master WHERE type='table' AND name='canary_wire'",
         )
           ? db.all(
-              "SELECT n.message,n.task,n.at,n.wire,c.reply,c.tokens FROM native_sends n JOIN canary_wire c ON c.message=n.message ORDER BY n.at DESC LIMIT 12",
+              "SELECT n.message,n.task,n.at,n.wire,c.reply,u.providerID,u.tokens FROM native_sends n JOIN canary_wire c ON c.message=n.message LEFT JOIN native_usage u ON u.message=n.message ORDER BY n.at DESC LIMIT 12",
             )
           : [],
         paid: db.all(
@@ -230,5 +235,10 @@ export async function run(command: string, effort = "low") {
   const record = await input();
   assert(record.effort === effort);
   const account = await subscriptionAccount(site, effort);
-  console.log(JSON.stringify(approveCanary(spend, record, account, key())));
+  const credential = key();
+  assert(hash(credential) === record.flash && record.account === account);
+  await inventory(spend, credential);
+  console.log(
+    JSON.stringify(approveCanary(spend, record, account, credential)),
+  );
 }

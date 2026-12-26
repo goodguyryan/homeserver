@@ -21,7 +21,62 @@ export function authority(spend: Spend) {
  CREATE TABLE IF NOT EXISTS provider_approval(
  task TEXT PRIMARY KEY REFERENCES allowances(id),account TEXT NOT NULL,flash TEXT NOT NULL,entitlement TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS native_sends(
- message TEXT PRIMARY KEY REFERENCES turns(message),task TEXT NOT NULL,account TEXT NOT NULL,wire TEXT NOT NULL,at INTEGER NOT NULL);`);
+ message TEXT PRIMARY KEY REFERENCES turns(message),task TEXT NOT NULL,account TEXT NOT NULL,wire TEXT NOT NULL,at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS native_usage(
+ message TEXT PRIMARY KEY REFERENCES native_sends(message),providerID TEXT UNIQUE NOT NULL,tokens TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS flash_inventory(
+ at INTEGER NOT NULL,flash TEXT NOT NULL,balance TEXT NOT NULL);`);
+}
+
+// Operator-only, fixed GETs. Never called by startup, readiness or the UI.
+// A balance snapshot is not a per-request invoice and cannot settle a hold.
+export async function inventory(
+  spend: Spend,
+  key: string,
+  transport: typeof fetch = fetch,
+) {
+  assert(key && !/\s/.test(key));
+  const get = async (path: "models" | "user/balance") => {
+    const r = await transport("https://api.deepseek.com/" + path, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+      headers: { authorization: "Bearer " + key, accept: "application/json" },
+    });
+    assert(
+      r.status === 200 &&
+        !r.redirected &&
+        r.headers.get("content-type")?.startsWith("application/json"),
+    );
+    return r.json();
+  };
+  const available = await get("models");
+  assert(
+    Array.isArray(available.data) &&
+      available.data.filter((m: { id: string }) => m.id === "deepseek-flash")
+        .length === 1,
+  );
+  const balance = await get("user/balance");
+  assert(
+    balance.is_available === true &&
+      Array.isArray(balance.balance_infos) &&
+      balance.balance_infos.length === 1,
+  );
+  const { currency, total_balance: value } = balance.balance_infos[0];
+  assert(
+    currency === "CNY" &&
+      typeof value === "string" &&
+      /^\d{1,15}(?:\.\d{1,12})?$/.test(value) &&
+      /[1-9]/.test(value),
+  );
+  const at = Date.now();
+  spend.db.run(
+    "INSERT INTO flash_inventory VALUES(?,?,?)",
+    at,
+    hash(key),
+    value,
+  );
+  return { at, model: models.flash, currency, available: true };
 }
 
 type Approval = {

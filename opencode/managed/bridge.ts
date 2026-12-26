@@ -229,6 +229,35 @@ export class CanaryPrincipals extends Local {
     );
     assert.deepEqual(receipt.ticket, ticket);
     assert(receipt.route === this.route && /^[a-f0-9]{64}$/.test(receipt.wire));
+    if (this.account) {
+      const providerID = msg.native?.responseId;
+      assert(
+        typeof providerID === "string" &&
+          providerID.length > 0 &&
+          providerID.length <= 256,
+      );
+      assert(
+        msg.tokens &&
+          [
+            msg.tokens.input,
+            msg.tokens.output,
+            msg.tokens.reasoning,
+            msg.tokens.cache.read,
+            msg.tokens.cache.write,
+          ].every((n) => Number.isSafeInteger(n) && n >= 0),
+      );
+      // Preserve observed usage even if a cancellation fences the decision.
+      assert(
+        db.run(
+          "INSERT INTO native_usage SELECT message,?,? FROM native_sends WHERE message=? AND wire=? AND account=?",
+          providerID,
+          JSON.stringify(msg.tokens),
+          id,
+          receipt.wire,
+          this.account,
+        ).changes,
+      );
+    }
     db.tx(() => {
       managedTurn(this.spend, w, id, String(row.prompt));
       assert(ticket.expires > Date.now());

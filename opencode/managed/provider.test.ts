@@ -324,3 +324,45 @@ test("subscription release is local, exact, single use and separate from Flash l
   assert(!spend.active(task));
   assert.equal(db.one("SELECT count(*) n FROM native_sends")?.n, 1);
 });
+
+import { inventory } from "./authority.js";
+test("Flash inventory checks the exact account model and CNY without inference, grants or settlement", async (t) => {
+  const db = new Store(":memory:"),
+    spend = new Spend(db);
+  t.after(() => db.db.close());
+  authority(spend);
+  let selected = "deepseek-flash",
+    currency = "CNY",
+    amount = "1.000005";
+  const paths: string[] = [];
+  const get: typeof fetch = async (url, init) => {
+    assert.equal(init?.method, "GET");
+    assert.equal(init?.redirect, "error");
+    assert.equal(
+      new Headers(init?.headers).get("authorization"),
+      "Bearer fake",
+    );
+    paths.push(String(url));
+    if (url === "https://api.deepseek.com/models")
+      return Response.json({ data: [{ id: selected }] });
+    assert.equal(url, "https://api.deepseek.com/user/balance");
+    return Response.json({
+      is_available: true,
+      balance_infos: [{ currency, total_balance: amount }],
+    });
+  };
+  const report = await inventory(spend, "fake", get);
+  assert(report.available && !JSON.stringify(report).includes(amount));
+  assert.equal(paths.length, 2);
+  currency = "USD";
+  await assert.rejects(inventory(spend, "fake", get));
+  currency = "CNY";
+  amount = "0.00";
+  await assert.rejects(inventory(spend, "fake", get));
+  selected = "deepseek-v4-pro";
+  await assert.rejects(inventory(spend, "fake", get));
+  assert.equal(db.one("SELECT count(*) n FROM flash_inventory")?.n, 1);
+  assert.equal(db.one("SELECT state FROM inference_policy")?.state, "paused");
+  assert.equal(db.one("SELECT count(*) n FROM liability")?.n, 0);
+  assert.equal(db.one("SELECT count(*) n FROM allowances")?.n, 0);
+});
