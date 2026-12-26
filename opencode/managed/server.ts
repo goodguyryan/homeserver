@@ -175,6 +175,7 @@ export async function startServer(
   script: (b: Request) => Promise<Answer> | Answer,
   cap = 10000,
   ledgerPath = join(root, "budget.db"),
+  guarded?: "loopback" | "sealed",
 ) {
   const ledger = new Ledger(ledgerPath, cap);
   const requests: Request[] = [];
@@ -218,6 +219,15 @@ export async function startServer(
   socket.close();
   const config = join(root, "config", "opencode");
   mkdirSync(config, { recursive: true });
+  if (guarded) {
+    const plugins = join(config, "plugins");
+    mkdirSync(plugins, { recursive: true });
+    writeFileSync(
+      join(plugins, "managed.js"),
+      `import { nativeGuard } from ${JSON.stringify(new URL("./nativeGuard.js", import.meta.url).href)};
+      export default nativeGuard(${guarded === "loopback" ? JSON.stringify(baseURL + "/subscription/v1") : ""});`,
+    );
+  }
   const provider = (path: string) => ({
     settings: { apiKey: key, baseURL: baseURL + path, timeout: 5000 },
   });
@@ -289,7 +299,18 @@ export async function startServer(
           : phase1.permissions,
     };
   }
-  const managed = project("private", { ...phase1, agents });
+  const managed = project("private", {
+    ...phase1,
+    agents,
+    ...(guarded
+      ? {
+          policies: [
+            ...phase1.policies,
+            { action: "plugin.use", resource: "*managed.js", effect: "allow" },
+          ],
+        }
+      : {}),
+  });
   const password = randomUUID();
   const binary = resolve(
     "node_modules/@opencode/cli-" +

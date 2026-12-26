@@ -137,7 +137,14 @@ test("native detector, ordinary profile, private roots and compaction", async (t
     history.some((m) => m.type === "compaction" && m.status === "completed"),
     JSON.stringify(history).slice(-600),
   );
-  await ask(astra, "later turn");
+  // A deferred worker report after compaction must still go through Sol.
+  const deferred = randomUUID();
+  const later = validateBrief(
+    await ask(sol, JSON.stringify({ deferred, report: originals[0] })),
+  );
+  assert.equal(hits(sent("sol").at(-1), [deferred]), 1);
+  await ask(astra, JSON.stringify(later));
+  marks.push(deferred);
   assert.equal(hits(await api.session.context(q), marks), 0);
   assert.equal(hits(sent("astra"), marks), 0);
   assert(sent("astra").at(-1)?.reasoning?.effort === "high");
