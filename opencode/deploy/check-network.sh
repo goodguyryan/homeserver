@@ -4,7 +4,7 @@ set -eu
 ctx=$1
 cluster=$2
 node=$3
-image=ghcr.io/goodguyryan/homeserver-opencode@sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82
+image=ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f
 k() { kubectl --context "$ctx" --namespace opencode --request-timeout=10s "$@"; }
 case "$ctx:$node" in
   kubernetes-admin@kubernetes:k8-worker[12])
@@ -28,6 +28,14 @@ test "$(k get pvc scripted-state -o jsonpath='{.status.phase}')" = Bound
 # Recheck durable state immediately before probes, even if the operator's
 # report predates the rollout. An unknown schema fails closed.
 if [ "$ctx" = kubernetes-admin@kubernetes ]; then
+  test "$(k get pvc managed-account -o jsonpath='{.status.phase}')" = Bound
+  test "$(k get pods -l app=managed-provider -o jsonpath='{.items[*].status.containerStatuses[?(@.name=="sender")].imageID}')" = "$image"
+  test "$(k get pods -l app=managed-provider -o jsonpath='{.items[*].status.initContainerStatuses[?(@.name=="install")].imageID}')" = "$image"
+  test "$(k get pods -l app=managed-provider -o jsonpath='{.items[*].spec.automountServiceAccountToken}')" = false
+  test "$(k get pods -l app=managed-provider -o jsonpath='{.items[*].spec.nodeName}')" = "$(k get pods -l app=scripted-controller -o jsonpath='{.items[*].spec.nodeName}')"
+  test "$(k get networkpolicy managed-provider -o jsonpath='{.spec.ingress[*]}')" = ""
+  k exec deploy/managed-provider -c sender -- node dist/provider-main.js ready
+  k exec deploy/managed-provider -c opencode -- sh -ec 'test ! -e /state/tasks.db && test ! -e /flash/key && test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token'
   k exec deploy/scripted-controller -- node -e '
     const db = new (require("node:sqlite").DatabaseSync)("/state/tasks.db",{readOnly:true})
     const assert = require("node:assert/strict")
@@ -36,6 +44,7 @@ if [ "$ctx" = kubernetes-admin@kubernetes ]; then
     assert(!db.prepare("SELECT 1 FROM jobs WHERE finished IS NULL").get())
     assert(!db.prepare("SELECT 1 FROM development WHERE state IN (?,?)").get("queued","running"))
     assert(!db.prepare("SELECT 1 FROM leases WHERE released IS NULL").get())
+    assert(!db.prepare("SELECT 1 FROM provider_queue WHERE state IN (?,?)").get("queued","sending"))
     db.close()'
 fi
 w() { kubectl --context "$ctx" --namespace opencode-workers --request-timeout=10s "$@"; }

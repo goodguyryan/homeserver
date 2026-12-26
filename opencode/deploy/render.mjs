@@ -14,7 +14,7 @@ for (const address of [service, endpoint]) {
 }
 assert.notEqual(service, endpoint);
 const image =
-  "ghcr.io/goodguyryan/homeserver-opencode@sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82";
+  "ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f";
 const read = (file) =>
   readFileSync(new URL(file, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const ingress =
@@ -72,6 +72,7 @@ for (const [file, contents] of Object.entries({
       wave("workers", 1),
       wave("admission", 1),
       wave("controller", 2),
+      wave("provider", 3),
     ].join("\n---\n") + "\n",
 })) {
   const rendered = contents

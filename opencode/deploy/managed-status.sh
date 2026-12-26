@@ -38,4 +38,10 @@ models = cli("models").splitlines()
 for m in ["openai/gpt-6.3-astra","openai/gpt-6.2-sol","deepseek/deepseek-flash"]:
     print(m, "listed", m in models)
 PY
+if test -n "$(k opencode get deployment managed-provider --ignore-not-found -o name)"; then
+  k opencode get pods -l app=managed-provider -o custom-columns=NODE:.spec.nodeName,READY:.status.containerStatuses[*].ready,IMAGES:.status.containerStatuses[*].imageID,TOKEN:.spec.automountServiceAccountToken
+  k opencode get pvc managed-account
+  k opencode exec deployment/managed-provider -c sender -- node dist/provider-main.js probe low
+  k opencode exec deployment/managed-provider -c sender -- node dist/provider-main.js audit
+fi
 printf 'Managed inventory complete. No inference or transport attestation.\n'
