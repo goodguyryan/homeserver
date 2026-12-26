@@ -1,10 +1,11 @@
 import { Fleet } from "./fleet.js";
+import { canaryDesk } from "./relay.js";
 import { Hosted, serve } from "./hosted.js";
 import { Kubernetes } from "./kube.js";
 import { setTimeout as wait } from "node:timers/promises";
 const image = process.env.WORKER_IMAGE!;
 const fleet = new Fleet("/state/tasks.db", new Kubernetes(image), image);
-const app = new Hosted("/state", fleet);
+const app = new Hosted("/state", fleet, canaryDesk(fleet));
 // Restart never revives a previous managed inference approval.
 app.desk.spend.stop("paused");
 await app.tick();
