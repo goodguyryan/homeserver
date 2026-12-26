@@ -38,6 +38,16 @@ type Hooks = {
   "http.response": Event & { request: Request; response: Response };
 };
 type Context = {
+  integration: {
+    connection: {
+      active(
+        id: string,
+      ): Promise<
+        | { id?: string; type: string; method?: string; status?: unknown }
+        | undefined
+      >;
+    };
+  };
   session: {
     hook<K extends keyof Hooks>(
       key: K,
@@ -118,8 +128,15 @@ export async function inspectWire(
 
 // Test origin is supplied only by the disposable server at plugin load.
 // No RPC, environment setting or request can select a destination.
-export function nativeGuard(fixture?: string) {
+export type Release = (
+  ticket: Ticket,
+  wire: string,
+  account: string,
+) => Promise<boolean>;
+export function nativeGuard(fixture?: string, release?: Release) {
   if (fixture !== undefined) valid(loopback(fixture));
+  valid(!(fixture && release));
+  const route = fixture ? "loopback" : release ? "subscription" : "sealed";
   return {
     id: guardRPC.id,
     async setup(ctx: Context) {
@@ -158,11 +175,22 @@ export function nativeGuard(fixture?: string) {
         turn.state = "checking";
         try {
           const wire = await inspectWire(e, turn.ticket, fixture);
-          // Metadata and a matching wire do not prove subscription entitlement.
-          // Native release stays sealed, including when the plugin is loaded
-          // accidentally on a server with working credentials.
+          if (release) {
+            const link = await ctx.integration.connection.active("openai");
+            valid(
+              link?.type === "credential" &&
+                link.method === "oauth" &&
+                !link.status &&
+                link.id &&
+                e.request.headers.get("originator") === "opencode" &&
+                e.request.headers.has("chatgpt-account-id"),
+            );
+            valid(await release(turn.ticket, wire, digest(link.id)));
+          }
           valid(
-            fixture &&
+            (fixture || release) &&
+              Date.now() < turn.ticket.expires &&
+              !e.request.signal.aborted &&
               turns.get(e.sessionID) === turn &&
               turn.state === "checking",
           );
@@ -181,16 +209,17 @@ export function nativeGuard(fixture?: string) {
             turn.state === "sent" &&
             e.response.ok &&
             !e.response.redirected &&
-            e.request.url === fixture + "/responses"
+            e.request.url === (fixture ?? subscriptionBase) + "/responses" &&
+            (!release || e.response.url === e.request.url)
               ? "answered"
               : "denied";
       });
       await ctx.rpc.register(guardRPC, {
         async ready() {
-          return fixture ? "loopback" : "sealed";
+          return route;
         },
         async submit(raw) {
-          valid(fixture && Buffer.byteLength(raw) <= 32768);
+          valid((fixture || release) && Buffer.byteLength(raw) <= 32768);
           const { ticket: t, text }: { ticket: Ticket; text: string } =
             JSON.parse(raw);
           valid(
@@ -226,7 +255,7 @@ export function nativeGuard(fixture?: string) {
           return JSON.stringify({
             ticket: turn.ticket,
             wire: turn.wire,
-            route: "loopback",
+            route,
           });
         },
       });

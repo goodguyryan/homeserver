@@ -67,6 +67,10 @@ export async function inspectConnections(
       name,
       available,
       routeMatches,
+      account:
+        routeMatches && link?.type === "credential" && link.id
+          ? hash(link.id)
+          : undefined,
       attested: false,
       method:
         link?.type === "credential" && !link.status

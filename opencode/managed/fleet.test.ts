@@ -682,6 +682,8 @@ test("development migration on a disposable Phase 3 copy preserves simulated hol
 
 import { canary, canaryFile, canaryObjective } from "./candidate.js";
 import { CanaryPrincipals } from "./bridge.js";
+import { canaryDesk, Sender } from "./relay.js";
+import { Store as SenderStore } from "./control.js";
 import { serve } from "./hosted.js";
 import { once } from "node:events";
 
@@ -703,6 +705,9 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   const sent: string[] = [],
     seen: string[] = [];
   const marker = "raw-" + randomUUID();
+  const separate = new SenderStore(join(root, "db"));
+  t.after(() => separate.db.close());
+  const authority = new Spend(separate);
   const answer = (p: ReturnType<typeof packet>) => {
     if (p.action === "plan")
       return {
@@ -752,49 +757,40 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
       "loopback",
     );
     t.after(site.close);
-    principals = new CanaryPrincipals(site, new Spend(fleet.db), req.id);
+    principals = new CanaryPrincipals(site, authority, req.id);
   }
-  const desk: Desk = new Desk(fleet, [
-    {
-      profile,
-      runner: () => {
-        const sender = new FlashSender(
-          desk.spend,
-          () => "double",
-          async (_url, init) => {
-            const body = JSON.parse(String(init!.body)),
-              msg = JSON.parse(body.messages[1].content.slice(3));
-            assert.equal(msg.action, "investigate");
-            assert(canaryFile(profile.base, msg.files));
-            const [file] = Object.keys(msg.files);
-            sent.push(file);
-            const content = JSON.stringify({
-              file,
-              quote: msg.files[file].trim(),
-              finding: marker,
-              identity: msg.identity,
-            });
-            return Response.json({
-              id: randomUUID(),
-              model: "deepseek-flash",
-              usage: { prompt_tokens: 15, completion_tokens: 10 },
-              choices: [
-                {
-                  finish_reason: "stop",
-                  message: { role: "assistant", content },
-                },
-              ],
-            });
+  const desk = canaryDesk(fleet);
+  const sender = new FlashSender(
+    authority,
+    () => "double",
+    async (_url, init) => {
+      const body = JSON.parse(String(init!.body)),
+        msg = JSON.parse(body.messages[1].content.slice(3));
+      assert.equal(msg.action, "investigate");
+      assert(canaryFile(profile.base, msg.files));
+      const [file] = Object.keys(msg.files);
+      sent.push(file);
+      const content = JSON.stringify({
+        file,
+        quote: msg.files[file].trim(),
+        finding: marker,
+        identity: msg.identity,
+      });
+      return Response.json({
+        id: randomUUID(),
+        model: "deepseek-flash",
+        usage: { prompt_tokens: 15, completion_tokens: 10 },
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { role: "assistant", content },
           },
-        );
-        return mediated(
-          principals,
-          fleet.runner(),
-          sender.managed.bind(sender),
-        );
-      },
+        ],
+      });
     },
-  ]);
+  );
+  const service = new Sender(authority, () => principals, sender);
+  service.restart();
   const now = Date.now(),
     zone = "Asia/Singapore",
     end = now + 120000;
@@ -860,6 +856,7 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   first.close();
   for (let n = 0; n < 3000; n++) {
     await app.tick();
+    await service.next();
     await wait(12);
     if (desk.status().jobs[0].state !== "running" && !api.pods.size) break;
   }
@@ -870,6 +867,11 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   assert.equal(status.jobs.length, 1);
   const [job] = status.jobs;
   assert.equal(job.state, "inspected");
+  assert.equal(
+    separate.all("SELECT 1 FROM provider_queue WHERE state='done'").length,
+    10,
+  );
+  assert.equal(await service.next(), false);
   if (process.env.NODE_ENV !== "production") {
     const receipts = fleet.db.all(
       "SELECT * FROM canary_wire WHERE task=?",

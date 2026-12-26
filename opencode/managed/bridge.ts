@@ -3,7 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { guardRPC, type Ticket } from "./nativeGuard.js";
 import { Local, type Worker, type Endpoint } from "./runner.js";
 import { model } from "./server.js";
-import { managedTurn } from "./inference.js";
+import { managedTurn, inspectConnections } from "./inference.js";
 import type { Spend } from "./spend.js";
 import { hash } from "./project.js";
 import { canary } from "./candidate.js";
@@ -28,26 +28,45 @@ export async function guardStatus(site: Endpoint) {
   throw Error("missing native guard");
 }
 
-// Native OpenCode sessions exercise the complete controller binding against
-// synthetic evidence. A loopback receipt is never a subscription receipt.
+export async function subscriptionAccount(site: Endpoint, effort: string) {
+  const roles = (await inspectConnections(site, effort)).slice(0, 2);
+  const account = roles[0]?.account;
+  assert(
+    account &&
+      roles.length === 2 &&
+      roles.every((r) => r.routeMatches && r.account === account),
+    "no matched subscription",
+  );
+  return account;
+}
+
+// A loopback receipt is never a subscription receipt.
 export class CanaryPrincipals extends Local {
   constructor(
     site: Endpoint,
     private spend: Spend,
     private task: string,
+    private account?: string,
   ) {
     super(site);
     spend.db.db.exec(`CREATE TABLE IF NOT EXISTS canary_wire(
     message TEXT PRIMARY KEY, task TEXT, ticket TEXT, route TEXT,
     wire TEXT, reply TEXT UNIQUE, tokens TEXT)`);
   }
+  private get route() {
+    return this.account ? "subscription" : "loopback";
+  }
+  private async verify(w: Worker) {
+    assert.equal(await guardStatus(this.site), this.route, "guard not ready");
+    if (this.account)
+      assert.equal(
+        await subscriptionAccount(this.site, w.effort),
+        this.account,
+      );
+  }
   async start(w: Worker) {
     assert(w.role === "astra" || w.role === "sol");
-    assert.equal(
-      await guardStatus(this.site),
-      "loopback",
-      "subscription dispatch sealed",
-    );
+    await this.verify(w);
     const s = await this.api.session.create({
       location: this.site.managed,
       agent: w.role,
@@ -60,6 +79,7 @@ export class CanaryPrincipals extends Local {
     await this.status(w);
   }
   async followUp(w: Worker, id: string, text: string) {
+    await this.verify(w);
     await this.status(w);
     assert(w.role === "astra" || w.role === "sol");
     const db = this.spend.db;
@@ -143,10 +163,11 @@ export class CanaryPrincipals extends Local {
         ),
       };
       db.run(
-        "INSERT INTO canary_wire(message,task,ticket,route) VALUES(?,?,?,'loopback')",
+        "INSERT INTO canary_wire(message,task,ticket,route) VALUES(?,?,?,?)",
         id,
         this.task,
         JSON.stringify(t),
+        this.route,
       );
       return t;
     });
@@ -192,6 +213,8 @@ export class CanaryPrincipals extends Local {
       ...model(w.role, w.effort),
       variant: w.role === "astra" ? w.effort : "default",
     });
+    if (this.account)
+      assert(msg.credentialID && hash(msg.credentialID) === this.account);
     const output = msg.content.filter((c) => c.type === "text");
     assert(output.length === 1 && Buffer.byteLength(output[0].text) <= 16384);
     const receipt = JSON.parse(
@@ -205,10 +228,19 @@ export class CanaryPrincipals extends Local {
       ),
     );
     assert.deepEqual(receipt.ticket, ticket);
-    assert(receipt.route === "loopback" && /^[a-f0-9]{64}$/.test(receipt.wire));
+    assert(receipt.route === this.route && /^[a-f0-9]{64}$/.test(receipt.wire));
     db.tx(() => {
       managedTurn(this.spend, w, id, String(row.prompt));
       assert(ticket.expires > Date.now());
+      if (this.account)
+        assert(
+          db.one(
+            "SELECT 1 FROM native_sends WHERE message=? AND wire=? AND account=?",
+            id,
+            receipt.wire,
+            this.account,
+          ),
+        );
       assert(
         db.run(
           "UPDATE canary_wire SET wire=?,reply=?,tokens=? WHERE message=? AND reply IS NULL",
