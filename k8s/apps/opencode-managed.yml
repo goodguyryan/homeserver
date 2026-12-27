@@ -118,7 +118,7 @@ spec:
         variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
       message: Only the managed dispatcher and disposable template are permitted
     - expression: >-
-        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82' &&
+        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f' &&
         variables.c.command == ['/isolate','node','dist/worker.js'] &&
         !has(variables.c.args) && !has(variables.c.lifecycle) &&
         !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
@@ -257,7 +257,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f
           command: ["node","dist/controller.js"]
           securityContext:
             readOnlyRootFilesystem: true
@@ -266,7 +266,7 @@ spec:
               drop: [ALL]
           env:
             - name: WORKER_IMAGE
-              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:05078a36196d6885e32f72a358714e83f7893631fdecb65fbfd10a37fe21fc82
+              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f
             - name: OPENCODE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -289,3 +289,149 @@ spec:
         - name: state
           persistentVolumeClaim:
             claimName: scripted-state
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: managed-account
+  namespace: opencode
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  name: managed-provider
+  namespace: opencode
+spec:
+  podSelector:
+    matchLabels:
+      app: managed-provider
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4]
+      ports:
+        - {protocol: TCP, port: 443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  name: managed-provider
+  namespace: opencode
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app: managed-provider
+  template:
+    metadata:
+      labels:
+        app: managed-provider
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: install
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f
+          command: ["node","dist/provider-main.js","install"]
+          securityContext: &locked
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          volumeMounts:
+            - {name: runtime, mountPath: /managed}
+      containers:
+        - name: opencode
+          image: ghcr.io/goodguyryan/homeserver-opencode:sha-a7dcf5911f05@sha256:7ef85eac3c6aa4db3c32df80eee8b73d83f7ef0e7c6d0d9b6aafde6c3f8293b3
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              umask 077
+              export OPENCODE_PASSWORD="$(cat /managed/rpc)"
+              test -n "$OPENCODE_PASSWORD"
+              cd /managed/empty
+              exec opencode serve --hostname 127.0.0.1 --port 4196
+          env:
+            - {name: XDG_CONFIG_HOME, value: /managed/config}
+            - {name: OPENCODE_DISABLE_AUTOUPDATE, value: "1"}
+            - {name: OPENCODE_DISABLE_MODELS_FETCH, value: "1"}
+            - {name: OPENCODE_DISABLE_LSP_DOWNLOAD, value: "1"}
+            - {name: OPENCODE_DISABLE_CLAUDE_CODE, value: "1"}
+          securityContext: *locked
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: runtime, mountPath: /managed, readOnly: true}
+            - {name: account, mountPath: /home/opencode}
+            - {name: temp, mountPath: /tmp}
+        - name: sender
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f
+          command: ["node","dist/provider-main.js","serve"]
+          securityContext: *locked
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: "1", memory: 384Mi}
+          readinessProbe:
+            exec:
+              command: ["node","dist/provider-main.js","ready"]
+            timeoutSeconds: 15
+            periodSeconds: 30
+          volumeMounts:
+            - {name: runtime, mountPath: /managed, readOnly: true}
+            - {name: state, mountPath: /state}
+            - {name: flash, mountPath: /flash, readOnly: true}
+      volumes:
+        - name: runtime
+          emptyDir: {medium: Memory, sizeLimit: 2Mi}
+        - name: temp
+          emptyDir: {sizeLimit: 128Mi}
+        - name: state
+          persistentVolumeClaim:
+            claimName: scripted-state
+        - name: account
+          persistentVolumeClaim:
+            claimName: managed-account
+        - name: flash
+          secret:
+            secretName: managed-flash
+            optional: true
+            defaultMode: 288
+            items:
+              - {key: key, path: key}

@@ -85,7 +85,7 @@ export class Spend {
  CREATE TABLE IF NOT EXISTS liability(id TEXT PRIMARY KEY,run TEXT REFERENCES allowances(id),period TEXT,at INTEGER,intent TEXT,route TEXT,held INTEGER,actual INTEGER,settled TEXT,receipt TEXT,outcome TEXT,usage TEXT);
  `);
   }
-  provision(f: Funding) {
+  provision(f: Funding, grant?: () => void) {
     this.db.tx(() => {
       const old = this.db.one("SELECT * FROM inference_policy")!;
       assert(f.zone === "Asia/Singapore");
@@ -107,6 +107,7 @@ export class Spend {
         f.zone,
         JSON.stringify(f),
       );
+      grant?.();
     });
   }
   approve(a: Allowance) {

@@ -28,9 +28,11 @@ jobs:
       - name: Exercise the offline boundary with no external network
         run: |
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
-            "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js dist/spend.test.js
+            "$IMAGE" node --test dist/slice.test.js dist/fleet.test.js dist/recovery.test.js dist/hosted.test.js dist/spend.test.js dist/bridge.test.js dist/provider.test.js
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             "$IMAGE" /isolate node -e 'require("node:net").connect(8080,"127.0.0.1").on("error",e=>process.exit(e.code==="EPERM"?0:1)).on("connect",()=>process.exit(1))'
+      - name: Verify dedicated server and sender on isolated loopback
+        run: bash opencode/deploy/test-provider.sh
       - name: Exercise Git replay and project tests under the worker filter
         run: |
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \

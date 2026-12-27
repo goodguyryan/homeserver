@@ -60,7 +60,13 @@ export class Desk {
         this.approved.length > 0 &&
         this.fleet.ready &&
         this.fleet.enabled &&
-        !budget.reason,
+        !budget.reason &&
+        (!this.approved.some((x) => x.profile.mode === "inspect") ||
+          !!db.one(
+            "SELECT 1 FROM allowances WHERE cancelled=0 AND json_extract(policy,'$.kind')='managed' AND json_extract(policy,'$.start')<=? AND json_extract(policy,'$.end')>?",
+            Date.now(),
+            Date.now(),
+          )),
       profiles: this.approved.map(({ profile: p }) => ({
         mode: p.mode ?? "development",
         objective: p.mode === "inspect" ? canaryObjective : undefined,
@@ -165,6 +171,8 @@ export class Desk {
     )
       return;
     this.spend.cancel(id);
+    if (this.approved.some((x) => x.profile.mode === "inspect"))
+      this.spend.stop("paused");
     this.fleet.stop(id, state);
   }
   tick() {
@@ -254,5 +262,6 @@ export class Desk {
       r.id,
     );
     this.spend.cancel(r.id);
+    if (a.profile.mode === "inspect") this.spend.stop("paused");
   }
 }
