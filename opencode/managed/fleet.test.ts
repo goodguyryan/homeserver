@@ -499,6 +499,7 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
       const app = new Hosted(root, fleet, desk);
       let started = Date.now(),
+        previousQueue = 0,
         peak = 0,
         completed = 0;
       const sample = {
@@ -526,12 +527,19 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
         if (attempt && ["passed", "failed"].includes(String(attempt.state))) {
           const finished = Date.now(),
             ok = attempt.state === "passed";
+          // Cumulative worker wait, including simultaneous waits. Only count
+          // a reused developer's initial admission once across corrections.
+          const queue = job.workers.reduce(
+            (total, w) => total + Number(w.queueMs ?? 0),
+            0,
+          );
           observations.push({
             ...sample,
             arm: "hybrid",
             attempt: completed + 1,
             retries: completed,
             elapsedMs: finished - started,
+            queueMs: queue - previousQueue,
             peakGB: peak,
             outcome: ok ? "accepted" : "failed",
             checks: ok
@@ -540,6 +548,7 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
             models: ["Astra double", "Sol double", "Flash double"],
           });
           completed++;
+          previousQueue = queue;
           started = finished;
           peak = 0;
         }
@@ -848,11 +857,38 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   }
   const first = await client();
   t.after(first.close);
+  const available = await first.status();
+  assert.equal(available.enabled, true);
+  assert.deepEqual(available.profiles[0].windows, [
+    { effort: "low", expires: end, calls: 8, fen: 426 },
+  ]);
+  assert.equal((await first.submit({ ...req, effort: "high" })).status, 409);
+  const policy = String(
+    fleet.db.one("SELECT policy FROM allowances WHERE id=?", req.id)!.policy,
+  );
+  for (const change of [
+    { scope: "unrelated" },
+    { effort: "high" },
+    { end: now },
+    { start: end },
+  ]) {
+    fleet.db.run(
+      "UPDATE allowances SET policy=? WHERE id=?",
+      JSON.stringify({ ...JSON.parse(policy), ...change }),
+      req.id,
+    );
+    const denied = await first.status();
+    assert.equal(denied.enabled, false);
+    assert.deepEqual(denied.profiles[0].windows, []);
+    assert.equal((await first.submit(req)).status, 409);
+  }
+  fleet.db.run("UPDATE allowances SET policy=? WHERE id=?", policy, req.id);
   assert.equal(
     (await first.submit({ ...req, criteria: "edit files" })).status,
     409,
   );
   assert.equal((await first.submit(req)).status, 200);
+  assert.equal((await first.status()).enabled, false);
   first.close();
   for (let n = 0; n < 3000; n++) {
     await app.tick();
@@ -867,6 +903,21 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   assert.equal(status.jobs.length, 1);
   const [job] = status.jobs;
   assert.equal(job.state, "inspected");
+  assert.equal(job.usage.bound, false);
+  assert.deepEqual(job.usage.subscription, []);
+  assert.deepEqual(job.usage.flash, {
+    model: "deepseek/deepseek-flash",
+    releases: 2,
+    observed: 2,
+    input: 30,
+    output: 20,
+  });
+  assert(job.elapsedMs > 0 && job.peakGB > 0 && job.peakGB <= 20);
+  assert(
+    job.workers.some(
+      (w: { queueMs: number | null }) => w.queueMs !== null && w.queueMs >= 0,
+    ),
+  );
   assert.equal(
     separate.all("SELECT 1 FROM provider_queue WHERE state='done'").length,
     10,

@@ -8,6 +8,7 @@ import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import { OpenCode } from "@opencode/client";
 import { install } from "./provider.js";
+import { usage } from "./evidence.js";
 import { guardStatus, subscriptionAccount } from "./bridge.js";
 import { env, home } from "./server.js";
 
@@ -315,6 +316,48 @@ test("subscription release is local, exact, single use and separate from Flash l
   assert.equal(await send(account), 403);
   assert.equal(db.one("SELECT count(*) n FROM native_sends")?.n, 1);
   assert.deepEqual(spend.totals(task), { calls: 0, actual: 0, held: 0 });
+  const before = usage(db, task);
+  assert.equal(before.bound, true);
+  assert.equal(before.subscription.length, 1);
+  assert.equal(before.subscription[0].model, "openai/gpt-6.3-astra");
+  assert.match(
+    JSON.stringify(before),
+    /"releases":1,"observed":0,"input":null/,
+  );
+  db.run(
+    "INSERT INTO native_usage VALUES(?,?,?)",
+    id,
+    "private-provider-id",
+    JSON.stringify({
+      input: 10,
+      output: 2,
+      reasoning: 0,
+      cache: { read: 2, write: 0 },
+      extra: "unsafe",
+    }),
+  );
+  const after = usage(db, task);
+  assert.deepEqual(after.subscription, [
+    {
+      model: "openai/gpt-6.3-astra",
+      releases: 1,
+      observed: 1,
+      input: 10,
+      output: 2,
+      reasoning: 0,
+      cacheRead: 2,
+      cacheWrite: 0,
+    },
+  ]);
+  for (const sensitive of [
+    account,
+    id,
+    task,
+    session,
+    "unsafe",
+    "private-provider-id",
+  ])
+    assert(!JSON.stringify(after).includes(sensitive));
   sender.restart();
   assert.equal(await sender.next(), false);
   assert.equal(

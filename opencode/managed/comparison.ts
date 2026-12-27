@@ -29,7 +29,34 @@ export type Observation = {
 export function comparison(rows: Observation[]) {
   assert(rows.length && new Set(rows.map((r) => r.domain)).size === 1);
   const arms: Arm[] = ["astra-only", "flash-only", "hybrid"];
-  for (const scenario of ["trivial", "bug", "multi"]) {
+  const scenarios: Case[] = ["trivial", "bug", "multi"];
+  for (const r of rows) {
+    assert(arms.includes(r.arm) && scenarios.includes(r.scenario));
+    assert(
+      ["offline", "live"].includes(r.domain) &&
+        ["accepted", "failed", "blocked"].includes(r.outcome),
+    );
+    assert(
+      r.base.trim() &&
+        r.criteria.trim() &&
+        r.models.length &&
+        r.models.every((m) => m.trim()),
+    );
+    if (r.outcome === "accepted")
+      assert(r.checks.length && !r.regressions?.length);
+    for (const count of [r.elapsedMs, r.interventions])
+      assert(Number.isSafeInteger(count) && count >= 0);
+    for (const value of [
+      r.queueMs,
+      r.peakGB,
+      r.inputTokens,
+      r.outputTokens,
+      r.subscription,
+    ])
+      assert(value === null || (Number.isSafeInteger(value) && value >= 0));
+    assert(r.peakGB === null || r.peakGB <= 20);
+  }
+  for (const scenario of scenarios) {
     const matches = rows.filter((r) => r.scenario === scenario);
     assert.equal(
       new Set(matches.map((r) => JSON.stringify([r.base, r.criteria]))).size,
@@ -54,13 +81,46 @@ export function comparison(rows: Observation[]) {
     const runs = rows.filter((r) => r.arm === arm);
     const accepted = runs.filter((r) => r.outcome === "accepted").length;
     const settled = runs.every((r) => r.actualFen !== null && r.heldFen === 0);
-    const fen = runs.reduce((n, r) => n + (r.actualFen ?? 0), 0);
+    const sum = (
+      field:
+        | "actualFen"
+        | "heldFen"
+        | "elapsedMs"
+        | "queueMs"
+        | "inputTokens"
+        | "outputTokens"
+        | "subscription"
+        | "interventions",
+    ) => {
+      let total = 0;
+      for (const r of runs) {
+        const n = r[field];
+        if (n === null) return null;
+        total += n;
+        assert(Number.isSafeInteger(total));
+      }
+      return total;
+    };
+    const fen = sum("actualFen");
     return {
       arm,
       domain: rows[0].domain,
       accepted,
       attempts: runs.length,
-      fenPerAccepted: accepted && settled ? fen / accepted : null,
+      retries: runs.filter((r) => r.attempt > 1).length,
+      interventions: sum("interventions"),
+      elapsedMs: sum("elapsedMs"),
+      queueMs: sum("queueMs"),
+      peakGB: runs.some((r) => r.peakGB === null)
+        ? null
+        : Math.max(...runs.map((r) => Number(r.peakGB))),
+      inputTokens: sum("inputTokens"),
+      outputTokens: sum("outputTokens"),
+      subscription: sum("subscription"),
+      actualFen: fen,
+      heldFen: sum("heldFen"),
+      fenPerAccepted:
+        accepted && settled && fen !== null ? fen / accepted : null,
     };
   });
 }

@@ -122,6 +122,10 @@ let profiles = [],
   busy = false,
   connected = false;
 const disclosure = el("#recipients").textContent;
+const money = (n) => (n == null ? "unknown" : "¥" + (n / 100).toFixed(2));
+let poolReady = false,
+  receivedAt = 0,
+  serverTime = 0;
 function selectTab(live) {
   el("#fixture").hidden = live;
   el("#development").hidden = !live;
@@ -156,10 +160,45 @@ function selected() {
       profile.paths.join(", ") +
       (readOnly ? "" : " · node --test " + profile.test)
     : "No repository is approved. No data will be sent.";
-  el("#submitLive").disabled = !connected || busy || !profile;
+  el("#requestTitle").textContent = readOnly
+    ? "Inspect two synthetic files"
+    : "Request a change";
+  const effort = el("#reasoning").value;
+  const grants = (profile?.windows || []).filter(
+    (g) => g.expires > serverTime + performance.now() - receivedAt,
+  );
+  const match = grants.find((g) => g.effort === effort);
+  const permission = [];
+  if (readOnly) {
+    if (!grants.length)
+      permission.push("No unused approval for this inspection.");
+    for (const g of grants) {
+      const expires = new Date(g.expires).toLocaleString("en-SG", {
+        timeZone: "Asia/Singapore",
+      });
+      permission.push(
+        "Approved effort " +
+          g.effort +
+          " until " +
+          expires +
+          " SGT · up to " +
+          g.calls +
+          " calls · " +
+          (g.fen === null
+            ? "no run spending cap"
+            : "run limit " + money(g.fen)),
+      );
+    }
+    if (grants.length && !match) permission.push("Choose an approved effort.");
+  }
+  if (!poolReady) permission.push("Worker pool unavailable or paused.");
+  el("#permission").textContent = permission.join(" ");
+  el("#submitLive").disabled =
+    !connected || busy || !profile || !effort || (readOnly && !match);
   return profile;
 }
 el("#profile").onchange = selected;
+el("#reasoning").onchange = selected;
 async function development(path, data) {
   if (path === "submit") busy = true;
   selected();
@@ -180,7 +219,7 @@ async function development(path, data) {
 el("#request").onsubmit = (e) => {
   e.preventDefault();
   const p = selected();
-  if (!p || busy || !connected) return;
+  if (!p || el("#submitLive").disabled) return;
   development("submit", {
     id: crypto.randomUUID(),
     repo: p.repo,
@@ -195,12 +234,48 @@ el("#kill").onclick = () => {
   if (confirm("Disable all managed sends until operator recovery?"))
     development("disable", {});
 };
+function showUsage(row, usage) {
+  if (!usage.bound) {
+    add(row, "p", "No verified provider binding. Live usage unknown.");
+    return;
+  }
+  add(row, "strong", "Provider evidence");
+  for (const u of [...usage.subscription, usage.flash]) {
+    const info = [
+      u.model,
+      u.releases + " releases",
+      u.observed + " responses with usage",
+    ];
+    if (u.releases > u.observed) info.push("incomplete usage");
+    if (u.observed) {
+      info.push(u.input + " input tokens", u.output + " output tokens");
+      if (u.reasoning != null)
+        info.push(
+          u.reasoning + " reasoning",
+          u.cacheRead + " cache read",
+          u.cacheWrite + " cache write",
+        );
+    }
+    add(row, "p", info.join(" · "));
+  }
+  add(
+    row,
+    "p",
+    "Token counts cover observed responses only. ChatGPT quota consumption is unknown.",
+  );
+}
+let refreshSequence = 0;
 async function refreshLive() {
   if (el("#development").hidden) return;
+  const sequence = ++refreshSequence;
+  const sentAt = performance.now();
   try {
     const s = await api("development");
+    if (sequence !== refreshSequence) return;
     connected = s.enabled;
-    const money = (n) => (n === null ? "unknown" : "¥" + (n / 100).toFixed(2));
+    poolReady = s.poolReady;
+    receivedAt = sentAt;
+    serverTime = s.now;
     const b = s.budget;
     el("#budget").textContent = [
       b.period + " SGT",
@@ -215,18 +290,24 @@ async function refreshLive() {
       .join(" · ");
     el("#availability").textContent = connected
       ? "Live · approved runs only"
-      : "Live admissions paused";
+      : s.jobs.some((j) => ["queued", "running"].includes(j.state))
+        ? "Run in progress · new admissions closed"
+        : "Live admissions paused";
     if (
       JSON.stringify(profiles) !== JSON.stringify(s.profiles) ||
       !el("#profile").length
     ) {
-      profiles = s.profiles;
       const menu = el("#profile");
+      const previous = profiles[menu.selectedIndex];
+      profiles = s.profiles;
       menu.replaceChildren();
       if (!profiles.length)
         add(menu, "option", "No approved revisions").value = "";
       for (const p of profiles) add(menu, "option", p.repo + " @ " + p.base);
-      if (profiles.length > 1) menu.selectedIndex = -1;
+      if (profiles.length > 1)
+        menu.selectedIndex = profiles.findIndex(
+          (p) => p.repo === previous?.repo && p.base === previous.base,
+        );
     }
     const rows = document.createDocumentFragment();
     for (const j of s.jobs) {
@@ -234,7 +315,13 @@ async function refreshLive() {
       add(
         row,
         "strong",
-        j.state + " · " + j.request.repo + " · " + j.request.effort,
+        (j.usage.bound ? "Live" : "Unverified") +
+          " · " +
+          j.state +
+          " · " +
+          j.request.repo +
+          " · " +
+          j.request.effort,
       );
       add(row, "p", j.request.objective);
       add(row, "code", "Base " + j.request.base);
@@ -250,9 +337,13 @@ async function refreshLive() {
           " settled · " +
           (j.money.held / 100).toFixed(2) +
           " reserved · " +
-          j.money.calls +
-          " calls",
+          j.peakGB +
+          "G peak reserved" +
+          (j.elapsedMs == null
+            ? ""
+            : " · " + (j.elapsedMs / 1000).toFixed(2) + " s elapsed"),
       );
+      showUsage(row, j.usage);
       if (["queued", "running"].includes(j.state))
         add(row, "button", "Cancel").onclick = () =>
           development("cancel", { id: j.id });
@@ -264,6 +355,8 @@ async function refreshLive() {
             w.role,
             w.uid || w.id,
             w.phase,
+            w.gb ? w.gb + "G" : "",
+            w.queueMs == null ? "" : w.queueMs + " ms queued",
             w.phase === "queued" ? "#" + w.position : "",
           ]
             .filter(Boolean)
@@ -288,7 +381,12 @@ async function refreshLive() {
     if (!s.jobs.length) add(rows, "p", "No live requests yet.");
     el("#requests").replaceChildren(rows);
   } catch {
+    if (sequence !== refreshSequence) return;
     connected = false;
+    poolReady = false;
+    el("#permission").textContent = "";
+    profiles = [];
+    el("#profile").replaceChildren();
     el("#budget").textContent = "Ledger unavailable";
     el("#availability").textContent = "Disconnected · retrying";
   }

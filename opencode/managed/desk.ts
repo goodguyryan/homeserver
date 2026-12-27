@@ -6,6 +6,7 @@ import { hash } from "./project.js";
 import type { Runner } from "./runner.js";
 import { canaryObjective, type Profile, type Case } from "./candidate.js";
 import { develop } from "./engineering.js";
+import { resources, usage } from "./evidence.js";
 
 export type Request = {
   id: string;
@@ -43,7 +44,8 @@ export class Desk {
   ) {
     this.spend = new Spend(fleet.db);
     fleet.db.db.exec(
-      "CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT)",
+      `CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
+       CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
     );
     // Never replay a possibly sent prompt after controller interruption.
     for (const r of fleet.db.all(
@@ -51,32 +53,73 @@ export class Desk {
     ))
       this.close(String(r.id), "interrupted");
   }
+  private permission(key: string, effort: string, now: number) {
+    return this.fleet.db.one(
+      `SELECT id, json_extract(policy,'$.end') AS expires, json_extract(policy,'$.calls') AS calls, json_extract(policy,'$.fen') AS fen
+       FROM allowances WHERE cancelled=0 AND json_extract(policy,'$.scope')=? AND json_extract(policy,'$.kind')='managed'
+       AND json_extract(policy,'$.start')<=? AND json_extract(policy,'$.end')>? AND json_extract(policy,'$.effort')=?
+       AND NOT EXISTS (SELECT 1 FROM development WHERE scope=? OR id=allowances.id)
+       AND NOT EXISTS (SELECT 1 FROM tasks WHERE task=allowances.id)`,
+      key,
+      now,
+      now,
+      effort,
+      key,
+    );
+  }
   status() {
     const db = this.fleet.db;
     const budget = this.spend.status();
+    const now = Date.now();
+    const profiles = this.approved.map(({ profile: p }) => ({
+      windows:
+        p.mode === "inspect"
+          ? ["low", "medium", "high"].flatMap((effort) => {
+              const key = scope(
+                {
+                  repo: p.repo,
+                  base: p.base,
+                  effort,
+                  id: "",
+                  objective: canaryObjective,
+                  criteria: "",
+                },
+                p,
+              );
+              const grant = this.permission(key, effort, now);
+              return grant
+                ? [
+                    {
+                      effort,
+                      expires: grant.expires,
+                      calls: grant.calls,
+                      fen: grant.fen,
+                    },
+                  ]
+                : [];
+            })
+          : undefined,
+      mode: p.mode ?? "development",
+      objective: p.mode === "inspect" ? canaryObjective : undefined,
+      repo: p.repo,
+      base: p.base,
+      paths: Object.keys(p.files),
+      test: p.test,
+    }));
+    const poolReady = this.fleet.ready && this.fleet.enabled;
     return {
       budget,
+      poolReady,
+      now,
       enabled:
-        this.approved.length > 0 &&
-        this.fleet.ready &&
-        this.fleet.enabled &&
+        poolReady &&
         !budget.reason &&
-        (!this.approved.some((x) => x.profile.mode === "inspect") ||
-          !!db.one(
-            "SELECT 1 FROM allowances WHERE cancelled=0 AND json_extract(policy,'$.kind')='managed' AND json_extract(policy,'$.start')<=? AND json_extract(policy,'$.end')>?",
-            Date.now(),
-            Date.now(),
-          )),
-      profiles: this.approved.map(({ profile: p }) => ({
-        mode: p.mode ?? "development",
-        objective: p.mode === "inspect" ? canaryObjective : undefined,
-        repo: p.repo,
-        base: p.base,
-        paths: Object.keys(p.files),
-        test: p.test,
-      })),
+        profiles.some((p) => p.windows === undefined || p.windows.length > 0),
+      profiles,
       jobs: db
-        .all("SELECT * FROM development ORDER BY created DESC LIMIT 30")
+        .all(
+          "SELECT d.*,e.finished FROM development d LEFT JOIN development_end e ON d.id=e.id ORDER BY created DESC LIMIT 30",
+        )
         .map((j) => {
           const id = String(j.id);
           return {
@@ -85,8 +128,14 @@ export class Desk {
             request: JSON.parse(String(j.request)),
             result: j.result ? JSON.parse(String(j.result)) : undefined,
             money: this.spend.totals(id),
+            usage: usage(db, id),
+            elapsedMs:
+              j.finished === null
+                ? null
+                : Number(j.finished) - Number(j.created),
+            peakGB: resources(db, id),
             workers: db.all(
-              "SELECT w.role,w.id,l.uid,l.name,l.phase,l.gb,(SELECT count(*) FROM leases q WHERE q.phase='queued' AND q.rowid<=l.rowid) AS position FROM workers w LEFT JOIN leases l ON w.id=l.session WHERE w.task=? ORDER BY w.rowid",
+              "SELECT w.role,w.id,l.uid,l.name,l.phase,l.gb,l.admitted-l.created AS queueMs,(SELECT count(*) FROM leases q WHERE q.phase='queued' AND q.rowid<=l.rowid) AS position FROM workers w LEFT JOIN leases l ON w.id=l.session WHERE w.task=? ORDER BY w.rowid",
               id,
             ),
             attempts: db.all(
@@ -139,15 +188,11 @@ export class Desk {
       assert(prior.scope === key);
       return String(prior.id);
     }
-    assert(this.status().enabled);
-    const now = Date.now();
-    const permission = db.one(
-      "SELECT id FROM allowances WHERE cancelled=0 AND json_extract(policy,'$.scope')=? AND json_extract(policy,'$.kind')='managed' AND json_extract(policy,'$.start')<=? AND json_extract(policy,'$.end')>? AND json_extract(policy,'$.effort')=?",
-      key,
-      now,
-      now,
-      r.effort,
+    assert(
+      this.fleet.ready && this.fleet.enabled && !this.spend.status().reason,
     );
+    const now = Date.now();
+    const permission = this.permission(key, r.effort, now);
     assert(permission, "not approved");
     const id = String(permission.id);
     assert(!db.one("SELECT 1 FROM tasks WHERE task=?", id));
@@ -160,16 +205,24 @@ export class Desk {
     );
     return id;
   }
-  close(id: string, state = "cancelled") {
+  private finish(id: string, state: string, result: string | null) {
     const db = this.fleet.db;
-    if (
-      !db.run(
-        "UPDATE development SET state=? WHERE id=? AND state IN ('queued','running')",
-        state,
-        id,
-      ).changes
-    )
-      return;
+    return db.tx(() => {
+      if (
+        !db.run(
+          "UPDATE development SET state=?,result=? WHERE id=? AND state IN ('queued','running')",
+          state,
+          result,
+          id,
+        ).changes
+      )
+        return false;
+      db.run("INSERT INTO development_end VALUES(?,?)", id, Date.now());
+      return true;
+    });
+  }
+  close(id: string, state = "cancelled") {
+    if (!this.finish(id, state, null)) return;
     this.spend.cancel(id);
     if (this.approved.some((x) => x.profile.mode === "inspect"))
       this.spend.stop("paused");
@@ -255,12 +308,8 @@ export class Desk {
       r.effort,
     );
     const result = await develop(c, runner, a.profile, a.scenario);
-    db.run(
-      "UPDATE development SET state=?,result=? WHERE id=? AND state='running'",
-      c.current().state,
-      JSON.stringify(result),
-      r.id,
-    );
+    if (!this.finish(r.id, String(c.current().state), JSON.stringify(result)))
+      return;
     this.spend.cancel(r.id);
     if (a.profile.mode === "inspect") this.spend.stop("paused");
   }
