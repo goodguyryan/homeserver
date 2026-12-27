@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 import { canary, canaryObjective } from "./candidate.js";
-import { Desk, scope, type Request } from "./desk.js";
+import { Desk } from "./desk.js";
+import { scope, attemptLimit, draft, type Request } from "./profiles.js";
 import type { Fleet } from "./fleet.js";
 import { managedTurn, mediated, type FlashSender } from "./inference.js";
 import { model } from "./server.js";
@@ -19,29 +20,40 @@ export function queue(spend: Spend) {
 export function permitted(spend: Spend, task: string) {
   const db = spend.db;
   const row = db.one(
-    `SELECT d.request,d.scope,t.base,t.effort,a.policy FROM development d
+    `SELECT d.request,d.scope,t.base,t.digest,t.effort,a.policy FROM development d
  JOIN tasks t ON t.task=d.id JOIN allowances a ON a.id=d.id WHERE d.id=? AND
- d.state='running' AND t.state='open' AND t.digest IS NULL AND a.cancelled=0
+ d.state='running' AND t.state='open' AND a.cancelled=0
  AND EXISTS(SELECT 1 FROM switch WHERE enabled=1)`,
     task,
   );
   assert(row && spend.active(task), "inactive");
   const request: Request = JSON.parse(String(row.request)),
     a = JSON.parse(String(row.policy)),
-    p = canary();
+    inspection = request.base === canary().base,
+    p = inspection ? canary() : draft(db, String(row.scope)).profile;
+  if (inspection)
+    assert(
+      !row.digest &&
+        request.criteria === "" &&
+        request.objective === canaryObjective &&
+        a.calls === 8,
+    );
+  else {
+    const limit = attemptLimit(a.calls);
+    assert(
+      !db.one("SELECT 1 FROM attempts WHERE task=? AND number>?", task, limit),
+    );
+  }
   assert(
     request.id === task &&
       request.repo === p.repo &&
       request.base === p.base &&
       row.base === p.base &&
       request.effort === row.effort &&
-      request.criteria === "" &&
-      request.objective === canaryObjective &&
       row.scope === scope(request, p) &&
       a.kind === "managed" &&
       a.scope === row.scope &&
       a.effort === row.effort &&
-      a.calls === 8 &&
       a.id === task,
   );
   const calls = db.one(
@@ -59,7 +71,7 @@ function workerFor(
   id: string,
   starting: boolean,
 ): Worker {
-  const { effort } = permitted(spend, task);
+  const { effort, base } = permitted(spend, task);
   const row = spend.db.one(
     "SELECT * FROM workers WHERE task=? AND id=? AND state=?",
     task,
@@ -69,7 +81,12 @@ function workerFor(
   assert(row);
   const role = row.role as Worker["role"];
   assert(
-    (role === "astra" || role === "sol" || (!starting && role === "flash")) &&
+    (role === "astra" ||
+      role === "sol" ||
+      (!starting &&
+        (role === "flash" ||
+          (base !== canary().base &&
+            ["developer", "tester", "reviewer"].includes(role))))) &&
       row.model === JSON.stringify(model(role, effort)),
   );
   return { id, role, effort, scope: String(row.scope) };
@@ -140,13 +157,17 @@ export function relay(spend: Spend, task: string, pods: Runner): Runner {
   });
 }
 
-export function canaryDesk(fleet: Fleet) {
-  const desk: Desk = new Desk(fleet, [
-    {
-      profile: canary(),
-      runner: (r) => relay(desk.spend, r.id, fleet.runner()),
-    },
-  ]);
+export function managedDesk(fleet: Fleet) {
+  const desk: Desk = new Desk(
+    fleet,
+    [
+      {
+        profile: canary(),
+        runner: (r) => relay(desk.spend, r.id, fleet.runner()),
+      },
+    ],
+    (r) => relay(desk.spend, r.id, fleet.runner()),
+  );
   queue(desk.spend);
   return desk;
 }
@@ -207,7 +228,7 @@ export class Sender {
         assert(turn);
         const prompt = String(turn.prompt);
         managedTurn(this.spend, w, id, prompt);
-        if (w.role === "flash") {
+        if (w.role !== "astra" && w.role !== "sol") {
           answer = await this.flash.managed(w, id, prompt);
         } else {
           const runner = this.principals(task);

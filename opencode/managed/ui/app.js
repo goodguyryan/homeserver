@@ -67,7 +67,7 @@ async function refresh() {
         : confirm(
             "Have you verified the image, quota, access controls and network isolation on this cluster?",
           ) && action("enable", { checked: true });
-    const list = el("article");
+    const list = el("#fixture article");
     const expanded = new Set(
       [...list.querySelectorAll("details[open]")].map((x) => x.id),
     );
@@ -138,6 +138,7 @@ el("#fixtureTab").onclick = () => selectTab(false);
 function selected() {
   const profile = profiles[el("#profile").selectedIndex];
   const readOnly = profile?.mode === "inspect";
+  el("#example").hidden = profile?.repo !== "port-loader";
   const objective = el("#objective"),
     criteria = el("#criteria");
   if (readOnly) {
@@ -167,12 +168,24 @@ function selected() {
   const grants = (profile?.windows || []).filter(
     (g) => g.expires > serverTime + performance.now() - receivedAt,
   );
-  const match = grants.find((g) => g.effort === effort);
+  const match = grants.find(
+    (g) =>
+      g.effort === effort &&
+      (readOnly ||
+        (g.objective === objective.value && g.criteria === criteria.value)),
+  );
+  el("#saveRequest").hidden = !profile || readOnly;
+  el("#saveRequest").disabled =
+    busy || !effort || !objective.value.trim() || !!match;
   const permission = [];
-  if (readOnly) {
-    if (!grants.length)
+  if (profile) {
+    if (readOnly && !grants.length)
       permission.push("No unused approval for this inspection.");
-    for (const g of grants) {
+    if (!readOnly && !match)
+      permission.push(
+        "Live submission requires approval for these exact words, revision and effort.",
+      );
+    for (const g of readOnly ? grants : match ? [match] : []) {
       const expires = new Date(g.expires).toLocaleString("en-SG", {
         timeZone: "Asia/Singapore",
       });
@@ -189,24 +202,52 @@ function selected() {
             : "run limit " + money(g.fen)),
       );
     }
-    if (grants.length && !match) permission.push("Choose an approved effort.");
+    if (readOnly && grants.length && !match)
+      permission.push("Choose an approved effort.");
   }
-  if (!poolReady) permission.push("Worker pool unavailable or paused.");
+  if (!poolReady) permission.push("Shared worker pool paused or unavailable.");
+  el("#startPool").hidden = poolReady || !match || busy;
   el("#permission").textContent = permission.join(" ");
   el("#submitLive").disabled =
-    !connected || busy || !profile || !effort || (readOnly && !match);
+    !connected || busy || !profile || !effort || !match;
   return profile;
 }
 el("#profile").onchange = selected;
+el("#startPool").onclick = async () => {
+  if (
+    !confirm(
+      "Have you verified the image, quota, access controls and network isolation? This enables the shared pool including the scripted fixture.",
+    )
+  )
+    return;
+  try {
+    await api("enable", { checked: true });
+  } catch {
+    el("#message").textContent =
+      "Pool unavailable. Check the controller and isolation state.";
+  }
+  await refreshLive();
+};
 el("#reasoning").onchange = selected;
+el("#example").onclick = () => {
+  el("#objective").value =
+    "Fix port validation. Accept integers from 1 to 65535 and decimal strings. Reject invalid values with a useful port error.";
+  el("#criteria").value =
+    "Prefer environment over configuration, then the default. Keep the service label and default port unchanged.";
+  selected();
+  el("#objective").focus();
+};
+el("#objective").oninput = el("#criteria").oninput = selected;
 async function development(path, data) {
-  if (path === "submit") busy = true;
+  if (path === "submit" || path === "save") busy = true;
   selected();
   try {
     const result = await api("development/" + path, data);
     el("#message").textContent = result.id
       ? "Request saved · " + result.id
-      : "Control updated";
+      : result.draft
+        ? "Saved on this server for approval. No model was called."
+        : "Control updated";
     if (result.id) el("#request").reset();
   } catch {
     el("#message").textContent =
@@ -216,11 +257,16 @@ async function development(path, data) {
     await refreshLive();
   }
 }
-el("#request").onsubmit = (e) => {
-  e.preventDefault();
+function sendRequest(save) {
   const p = selected();
-  if (!p || el("#submitLive").disabled) return;
-  development("submit", {
+  if (
+    !p ||
+    (save
+      ? el("#saveRequest").hidden || el("#saveRequest").disabled
+      : el("#submitLive").disabled)
+  )
+    return;
+  development(save ? "save" : "submit", {
     id: crypto.randomUUID(),
     repo: p.repo,
     base: p.base,
@@ -228,7 +274,49 @@ el("#request").onsubmit = (e) => {
     objective: el("#objective").value,
     criteria: el("#criteria").value,
   });
+}
+el("#saveRequest").onclick = () => sendRequest(true);
+el("#request").onsubmit = (e) => {
+  e.preventDefault();
+  sendRequest(false);
 };
+function showDrafts(drafts) {
+  const box = el("#proposals");
+  box.hidden = !drafts.length;
+  const item = document.createDocumentFragment();
+  if (drafts.length) add(item, "h2", "Saved requests");
+  for (const { request: r, scope, approval } of drafts) {
+    const d = add(item, "article", "");
+    add(
+      d,
+      "strong",
+      r.repo +
+        " · " +
+        r.effort +
+        " · " +
+        (approval ? "Approved" : "Awaiting approval"),
+    );
+    add(d, "p", r.objective);
+    if (r.criteria) add(d, "p", r.criteria);
+    add(d, "code", "Scope " + scope);
+    const bar = add(d, "div", "");
+    add(bar, "button", "Load request").onclick = () => {
+      el("#profile").selectedIndex = profiles.findIndex(
+        (p) => p.repo === r.repo && p.base === r.base,
+      );
+      selected();
+      el("#reasoning").value = r.effort;
+      el("#objective").value = r.objective;
+      el("#criteria").value = r.criteria;
+      selected();
+      el("#objective").focus();
+    };
+    if (!approval)
+      add(bar, "button", "Discard").onclick = () =>
+        development("discard", { scope });
+  }
+  box.replaceChildren(item);
+}
 el("#pauseLive").onclick = () => development("pause", {});
 el("#kill").onclick = () => {
   if (confirm("Disable all managed sends until operator recovery?"))
@@ -304,11 +392,17 @@ async function refreshLive() {
       if (!profiles.length)
         add(menu, "option", "No approved revisions").value = "";
       for (const p of profiles) add(menu, "option", p.repo + " @ " + p.base);
-      if (profiles.length > 1)
-        menu.selectedIndex = profiles.findIndex(
+      if (profiles.length > 1) {
+        const prior = profiles.findIndex(
           (p) => p.repo === previous?.repo && p.base === previous.base,
         );
+        menu.selectedIndex =
+          prior >= 0
+            ? prior
+            : profiles.findIndex((p) => p.repo === "port-loader");
+      }
     }
+    showDrafts(s.drafts || []);
     const rows = document.createDocumentFragment();
     for (const j of s.jobs) {
       const row = add(rows, "section", "");
@@ -366,17 +460,29 @@ async function refreshLive() {
         row,
         "pre",
         JSON.stringify(
-          { attempts: j.attempts, checks: j.checks, review: j.reviews },
+          {
+            attempts: j.attempts,
+            checks: j.checks,
+            review: j.reviews,
+            freshReplay: j.result?.verification,
+          },
           null,
           2,
         ),
       );
-      for (const v of [
-        j.result?.clarification,
-        j.result?.patch,
-        j.result?.draft,
-      ])
-        if (v) add(row, "pre", v);
+      if (j.result?.clarification)
+        add(row, "p", "Astra needs clarification · " + j.result.clarification);
+      for (const [name, content] of [
+        ["candidate.diff", j.result?.patch],
+        ["PR.md", j.result?.draft],
+      ]) {
+        if (!content) continue;
+        const link = add(row, "a", "Download " + name);
+        link.download = name;
+        link.href =
+          "data:text/plain;charset=utf-8," + encodeURIComponent(content);
+        add(row, "pre", content);
+      }
     }
     if (!s.jobs.length) add(rows, "p", "No live requests yet.");
     el("#requests").replaceChildren(rows);
@@ -392,4 +498,5 @@ async function refreshLive() {
   }
   selected();
 }
+refreshLive();
 setInterval(refreshLive, 3000);

@@ -24,6 +24,25 @@ button[aria-pressed="true"],
 #kill {
   color: #932c23;
 }
+#proposals article {
+  border-top: 1px solid #dcded8;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+#proposals code,
+#requests code {
+  display: block;
+  margin: 8px 0 14px;
+  overflow-wrap: anywhere;
+}
+#proposals button,
+#request button {
+  margin: 0;
+}
+#requests a {
+  color: #14634f;
+  font-weight: 600;
+}
 body {
   margin: 0 auto;
   padding: 24px;

@@ -87,10 +87,16 @@ export class CanaryPrincipals extends Local {
     const ticket = db.tx(() => {
       const row = managedTurn(this.spend, w, id, text);
       const p = JSON.parse(text.slice(3));
-      assert(
-        row.task === this.task && row.base === canary().base && !row.digest,
-      );
-      if (role === "sol") {
+      assert(row.task === this.task);
+      if (row.base !== canary().base) {
+        // managedTurn rechecks the full project proposal and durable evidence.
+        assert(
+          db.one(
+            "SELECT 1 FROM project_drafts WHERE scope=?",
+            row.approvalScope,
+          ),
+        );
+      } else if (role === "sol") {
         assert(
           row.slot === "sol" &&
             row.scope === "evidence" &&
@@ -158,6 +164,7 @@ export class CanaryPrincipals extends Local {
             row.grant_id,
             row.scope,
             row.turnKey,
+            ...(row.base === canary().base ? [] : [row.digest]),
             [],
           ]),
         ),

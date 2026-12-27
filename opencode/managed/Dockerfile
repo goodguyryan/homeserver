@@ -16,6 +16,7 @@ COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/dist dist
 COPY package.json .
 COPY ui ui
+RUN node dist/pack.js /app/port-loader.json synthetic bug && chown 1000:1000 /app/port-loader.json
 ENV HOME=/work NODE_ENV=production
 USER 1000:1000
 CMD ["/isolate","node","dist/worker.js"]

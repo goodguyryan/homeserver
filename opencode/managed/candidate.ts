@@ -100,7 +100,7 @@ export function prepare(
   validateTree({ [test]: check }, [test]);
   return { repo, base, files, test, check };
 }
-export function synthetic(root: string) {
+export function synthetic(root: string, scenario?: Case) {
   const path = mkdtempSync(join(root, "project-"));
   const files = {
     "loader.mjs":
@@ -114,7 +114,7 @@ export function synthetic(root: string) {
 import {readFileSync} from "node:fs"
 import {label,port} from "./loader.mjs"
 const defaults=JSON.parse(readFileSync("defaults.json","utf8"))
-const task=process.env.CASE
+const task=${scenario ? JSON.stringify(scenario) : "process.env.CASE"}
 assert.equal(port("23",45),23)
 assert.equal(port(undefined,45),45)
 assert.equal(port(),task==="multi"?8081:8080)
@@ -162,6 +162,7 @@ export function digest(base: string, files: Tree) {
 }
 export type Workspace = {
   action: "workspace";
+  operation?: "load";
   identity: { task: string; attempt: string; revision: string };
   files: Tree;
   original: Tree;
@@ -189,8 +190,8 @@ export function workspace(
   const revision = digest(base, p.files);
   assert.equal(revision, p.identity.revision);
   const result = { identity: p.identity };
-  if (role === "flash") {
-    assert.deepEqual(p.original, p.files);
+  if (role === "flash" || (role === "developer" && p.operation === "load")) {
+    if (role === "flash") assert.deepEqual(p.original, p.files);
     const dir = mkdtempSync(join(root, "inspect-"));
     write(dir, p.files);
     return {
@@ -254,10 +255,27 @@ export function workspace(
   );
   const passed =
     !run.error && run.status === 0 && /^#? ?(?:✔|ok) /m.test(run.stdout);
+  // Send only a fixed diagnostic category. Test output can contain hidden
+  // assertions, source, absolute paths or arbitrary repository text.
+  const log = String(run.stdout) + String(run.stderr);
+  const failure = passed
+    ? undefined
+    : run.error
+      ? "execution limit or startup failure"
+      : /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/.test(log)
+        ? "missing dependency"
+        : /SyntaxError/.test(log)
+          ? "syntax error"
+          : /Missing expected exception/.test(log)
+            ? "invalid input was accepted"
+            : /ERR_ASSERTION/.test(log)
+              ? "assertion failed"
+              : "project test failed";
   return {
     ...result,
     passed,
     exit: run.status,
-    logHash: hash(String(run.stdout) + String(run.stderr)),
+    failure,
+    logHash: hash(log),
   };
 }

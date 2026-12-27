@@ -2,35 +2,19 @@ import assert from "node:assert/strict";
 import { Control } from "./control.js";
 import type { Fleet } from "./fleet.js";
 import { Spend } from "./spend.js";
-import { hash } from "./project.js";
+import {
+  catalog,
+  attemptLimit,
+  scope,
+  type Request,
+  validateProfile,
+} from "./profiles.js";
+export { scope, type Request } from "./profiles.js";
 import type { Runner } from "./runner.js";
 import { canaryObjective, type Profile, type Case } from "./candidate.js";
 import { develop } from "./engineering.js";
 import { resources, usage } from "./evidence.js";
 
-export type Request = {
-  id: string;
-  repo: string;
-  base: string;
-  effort: string;
-  objective: string;
-  criteria: string;
-};
-export function scope(r: Request, p: Profile) {
-  return hash(
-    JSON.stringify([
-      r.repo,
-      r.base,
-      r.effort,
-      r.objective,
-      r.criteria,
-      p.files,
-      p.mode ?? "development",
-      p.test,
-      hash(p.check),
-    ]),
-  );
-}
 type Assignment = {
   profile: Profile;
   scenario?: Case;
@@ -38,11 +22,26 @@ type Assignment = {
 };
 export class Desk {
   readonly spend: Spend;
+  private get approved(): Assignment[] {
+    if (!this.projectRunner) return this.fixed;
+    const runner = this.projectRunner;
+    return [
+      ...this.fixed,
+      ...this.fleet.db
+        .all("SELECT profile FROM project_profiles ORDER BY repo,base")
+        .map((row) => ({
+          profile: validateProfile(JSON.parse(String(row.profile))),
+          runner,
+        })),
+    ];
+  }
   constructor(
     readonly fleet: Fleet,
-    private approved: Assignment[] = [],
+    private fixed: Assignment[] = [],
+    private projectRunner?: Assignment["runner"],
   ) {
     this.spend = new Spend(fleet.db);
+    catalog(fleet.db);
     fleet.db.db.exec(
       `CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
        CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
@@ -71,6 +70,32 @@ export class Desk {
     const db = this.fleet.db;
     const budget = this.spend.status();
     const now = Date.now();
+    const drafts = this.projectRunner
+      ? db
+          .all(
+            `SELECT scope,request FROM project_drafts d WHERE NOT EXISTS (SELECT 1 FROM development j WHERE j.scope=d.scope) ORDER BY created DESC`,
+          )
+          .map((row) => {
+            const request: Request = JSON.parse(String(row.request));
+            const grant = this.permission(
+              String(row.scope),
+              request.effort,
+              now,
+            );
+            return {
+              scope: row.scope,
+              request,
+              approval: grant
+                ? {
+                    effort: request.effort,
+                    expires: grant.expires,
+                    calls: grant.calls,
+                    fen: grant.fen,
+                  }
+                : null,
+            };
+          })
+      : [];
     const profiles = this.approved.map(({ profile: p }) => ({
       windows:
         p.mode === "inspect"
@@ -98,7 +123,20 @@ export class Desk {
                   ]
                 : [];
             })
-          : undefined,
+          : this.projectRunner
+            ? drafts
+                .filter(
+                  (d) =>
+                    d.request.repo === p.repo &&
+                    d.request.base === p.base &&
+                    d.approval,
+                )
+                .map((d) => ({
+                  ...d.approval!,
+                  objective: d.request.objective,
+                  criteria: d.request.criteria,
+                }))
+            : undefined,
       mode: p.mode ?? "development",
       objective: p.mode === "inspect" ? canaryObjective : undefined,
       repo: p.repo,
@@ -109,6 +147,7 @@ export class Desk {
     const poolReady = this.fleet.ready && this.fleet.enabled;
     return {
       budget,
+      drafts,
       poolReady,
       now,
       enabled:
@@ -143,7 +182,7 @@ export class Desk {
               id,
             ),
             checks: db.all(
-              "SELECT digest,attempt,json_extract(outcome,'$.passed') AS passed FROM runs WHERE task=? ORDER BY rowid",
+              "SELECT digest,attempt,json_extract(outcome,'$.passed') AS passed,json_extract(outcome,'$.failure') AS failure FROM runs WHERE task=? ORDER BY rowid",
               id,
             ),
             reviews: db.all(
@@ -154,7 +193,7 @@ export class Desk {
         }),
     };
   }
-  submit(r: Request) {
+  private match(r: Request) {
     assert.deepEqual(Object.keys(r).sort(), [
       "base",
       "criteria",
@@ -171,14 +210,47 @@ export class Desk {
         r.criteria.length <= 1000 &&
         ["low", "medium", "high"].includes(r.effort),
     );
-    const db = this.fleet.db;
     const a = this.approved.find(
       (x) => x.profile.repo === r.repo && x.profile.base === r.base,
     );
     assert(a);
     if (a.profile.mode === "inspect")
       assert(r.objective === canaryObjective && r.criteria === "");
-    const key = scope(r, a.profile);
+    return { key: scope(r, a.profile), a };
+  }
+  save(r: Request) {
+    const { key, a } = this.match(r);
+    assert(this.projectRunner && !a.profile.mode);
+    const db = this.fleet.db;
+    if (!db.one("SELECT 1 FROM project_drafts WHERE scope=?", key)) {
+      assert(
+        Number(
+          db.one(
+            "SELECT count(*) AS n FROM project_drafts d WHERE NOT EXISTS (SELECT 1 FROM development j WHERE j.scope=d.scope)",
+          )!.n,
+        ) < 32,
+      );
+      db.run(
+        "INSERT INTO project_drafts VALUES(?,?,?)",
+        key,
+        JSON.stringify(r),
+        Date.now(),
+      );
+    }
+    return key;
+  }
+  discard(key: string) {
+    const db = this.fleet.db;
+    db.run(
+      `DELETE FROM project_drafts WHERE scope=? AND NOT EXISTS (SELECT 1 FROM development WHERE scope=project_drafts.scope) AND NOT EXISTS (SELECT 1 FROM allowances WHERE cancelled=0 AND json_extract(policy,'$.scope')=? AND json_extract(policy,'$.end')>?)`,
+      key,
+      key,
+      Date.now(),
+    );
+  }
+  submit(r: Request) {
+    const { key } = this.match(r),
+      db = this.fleet.db;
     const prior = db.one(
       "SELECT id,scope FROM development WHERE id=? OR scope=?",
       r.id,
@@ -307,10 +379,22 @@ export class Desk {
       JSON.stringify({ objective: r.objective, criteria: r.criteria }),
       r.effort,
     );
-    const result = await develop(c, runner, a.profile, a.scenario);
+    const limit =
+      this.projectRunner && !a.profile.mode
+        ? attemptLimit(
+            Number(
+              db.one(
+                "SELECT json_extract(policy,'$.calls') AS cap FROM allowances WHERE id=?",
+                r.id,
+              )?.cap,
+            ),
+          )
+        : 9;
+    const result = await develop(c, runner, a.profile, a.scenario, limit);
     if (!this.finish(r.id, String(c.current().state), JSON.stringify(result)))
       return;
     this.spend.cancel(r.id);
-    if (a.profile.mode === "inspect") this.spend.stop("paused");
+    if (a.profile.mode === "inspect" || this.projectRunner)
+      this.spend.stop("paused");
   }
 }

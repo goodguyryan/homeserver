@@ -197,10 +197,16 @@ export function serve(host: Hosted, password: string, origin: string) {
               ? req.headers["x-managed"] === "development"
               : req.headers["x-fixture"] === "scripted"),
         );
-        const data = await body(req, 4096);
+        const data = await body(
+          req,
+          url.startsWith("/development/") ? 16384 : 4096,
+        );
         const f = host.fleet;
         if (url === "/development/submit")
           result = { id: host.desk.submit(data) };
+        else if (url === "/development/save")
+          result = { draft: host.desk.save(data) };
+        else if (url === "/development/discard") host.desk.discard(data.scope);
         else if (url === "/development/cancel") host.desk.close(data.id);
         else if (url === "/development/pause") host.desk.spend.stop("paused");
         else if (url === "/development/disable")

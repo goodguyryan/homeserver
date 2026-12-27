@@ -409,3 +409,154 @@ test("Flash inventory checks the exact account model and CNY without inference, 
   assert.equal(db.one("SELECT count(*) n FROM liability")?.n, 0);
   assert.equal(db.one("SELECT count(*) n FROM allowances")?.n, 0);
 });
+
+import { approveProject, projectPlan } from "./authority.js";
+import { register, scope } from "./profiles.js";
+import { synthetic } from "./candidate.js";
+test("project approval requires a completed same-account inspection, settled Flash usage and the reviewed plan", (t) => {
+  const db = new Store(":memory:"),
+    spend = new Spend(db);
+  t.after(() => db.db.close());
+  authority(spend);
+  db.db.exec(
+    "CREATE TABLE development(id TEXT PRIMARY KEY,scope TEXT,request TEXT,state TEXT)",
+  );
+  const { profile } = synthetic(home(), "bug");
+  register(db, profile);
+  assert.throws(() => register(db, { ...profile, check: "other\n" }));
+  assert.throws(() => register(db, { ...profile, test: "run.sh" }));
+  const effort = "low" as const,
+    request = {
+      repo: profile.repo,
+      base: profile.base,
+      id: "draft",
+      effort,
+      objective: "Validate ports",
+      criteria: "Keep overrides",
+    };
+  const fingerprint = scope(request, profile);
+  db.run(
+    "INSERT INTO project_drafts VALUES(?,?,?)",
+    fingerprint,
+    JSON.stringify(request),
+    Date.now(),
+  );
+  const plan = projectPlan(spend, fingerprint, 1);
+  assert.equal(plan.calls, 20);
+  assert.equal(plan.flashCalls, 6);
+  assert.throws(() => projectPlan(spend, fingerprint, 10));
+  const now = Date.now(),
+    end = now + 60000,
+    account = hash("connection"),
+    key = "fixture",
+    inspection = "synthetic-test";
+  const record = {
+    ...plan,
+    effort,
+    plan,
+    inspection,
+    start: now,
+    end,
+    account,
+    flash: hash(key),
+    approval: "test",
+    entitlement: "test",
+    fen: 1278,
+    funding: {
+      period: month(now, "Asia/Singapore"),
+      zone: "Asia/Singapore",
+      currency: "CNY" as const,
+      evidence: "test",
+      validUntil: end,
+      priceUntil: end,
+      isolated: true,
+      miss: 200,
+      generated: 800,
+    },
+  };
+  const approve = () => approveProject(spend, record, account, key);
+  assert.throws(approve);
+  db.run(
+    "INSERT INTO development VALUES(?,?,?,'inspected')",
+    inspection,
+    "demo",
+    "{}",
+  );
+  db.run(
+    "INSERT INTO allowances VALUES(?,?,1)",
+    inspection,
+    JSON.stringify({ end, kind: "managed" }),
+  );
+  db.run(
+    "INSERT INTO provider_approval VALUES(?,?,?,?)",
+    inspection,
+    account,
+    hash(key),
+    "test",
+  );
+  db.run(
+    "INSERT INTO tasks VALUES(?,?,?,?,'inspected',NULL)",
+    inspection,
+    canary().base,
+    "",
+    effort,
+  );
+  db.run(
+    "INSERT INTO workers VALUES(?,'astra','session','astra','{}','authority',2,'grant',NULL,'ready')",
+    inspection,
+  );
+  for (let i = 0; i < 6; i++) {
+    const id = "turn" + i;
+    db.run(
+      "INSERT INTO turns VALUES(?,?,'session',?,'{}',?,'{}','done')",
+      inspection,
+      id,
+      id,
+      id,
+    );
+    db.run(
+      "INSERT INTO native_sends VALUES(?,?,?,?,?)",
+      id,
+      inspection,
+      account,
+      hash(id),
+      now,
+    );
+    db.run("INSERT INTO native_usage VALUES(?,?,?)", id, id, "{}");
+  }
+  for (const id of ["a", "b"])
+    db.run(
+      "INSERT INTO liability VALUES(?,?,?,?,'{}','{}',213,NULL,NULL,NULL,'answered','{}')",
+      id,
+      inspection,
+      record.funding.period,
+      now,
+    );
+  assert.throws(approve);
+  db.run("UPDATE inference_policy SET zone='Asia/Singapore'");
+  spend.settle("a", 1, "test-a");
+  spend.settle("b", 1, "test-b");
+  assert.throws(() =>
+    approveProject(
+      spend,
+      { ...record, account: hash("other") },
+      hash("other"),
+      key,
+    ),
+  );
+  assert.throws(() =>
+    approveProject(
+      spend,
+      { ...record, plan: { ...plan, criteria: "different" } },
+      account,
+      key,
+    ),
+  );
+  assert.throws(() =>
+    approveProject(spend, { ...record, fen: 1277 }, account, key),
+  );
+  const granted = approve();
+  assert.equal(granted.maximum, 1278);
+  assert(spend.active(granted.id));
+  assert.throws(approve);
+});

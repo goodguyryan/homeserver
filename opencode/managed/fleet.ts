@@ -11,12 +11,15 @@ import { next, type Lease } from "./pool.js";
 import { type Cluster, type Pod, validatePod } from "./kube.js";
 import {
   inputDigest,
+  projectGeneration,
   type Assignment,
   type Receipt,
   verifyReceipt,
   limit,
 } from "./contract.js";
 
+import { draft, scope } from "./profiles.js";
+import { digest } from "./candidate.js";
 export class Fleet {
   readonly ledger: Ledger;
   readonly db;
@@ -166,7 +169,13 @@ export class Fleet {
             session,
           ),
         );
-        assert.equal(w.digest, p.identity.revision);
+        if (p.operation === "load") {
+          assert(w.role === "developer");
+          assert.equal(
+            digest(String(w.base), p.files),
+            w.digest ?? digest(String(w.base), p.original),
+          );
+        } else assert.equal(w.digest, p.identity.revision);
         if (w.role !== "developer") assert.equal(w.scope, w.digest);
       }
       return { w, prompt, attempt };
@@ -218,9 +227,41 @@ export class Fleet {
   }
   enqueue(session: string, message: string, lanes: number, trial: boolean) {
     this.db.tx(() => {
-      const { w } = this.turn(session, message);
-      if (this.lease(session)) return;
-      const generation = randomUUID();
+      const { w, prompt } = this.turn(session, message);
+      const prior = this.lease(session);
+      let generation: string = prior?.generation ?? randomUUID();
+      const p = JSON.parse(prompt.slice(3));
+      if (
+        p.action === "workspace" &&
+        this.db.one("SELECT 1 FROM sqlite_master WHERE name='project_profiles'")
+      ) {
+        const project = this.db.one(
+          `SELECT d.request,d.scope FROM development d JOIN project_profiles p ON p.repo=json_extract(d.request,'$.repo') AND p.base=json_extract(d.request,'$.base') WHERE d.id=?`,
+          w.task,
+        );
+        if (project) {
+          const { profile } = draft(this.db, String(project.scope));
+          assert(
+            w.base === profile.base &&
+              project.scope ===
+                scope(JSON.parse(String(project.request)), profile),
+          );
+          assert.deepEqual(p.original, profile.files);
+          if (w.role === "tester")
+            assert(p.test === profile.test && p.check === profile.check);
+          generation = projectGeneration(
+            String(w.task),
+            session,
+            String(w.role),
+            profile.base,
+            p,
+          );
+        }
+      }
+      if (prior) {
+        assert.equal(prior.generation, generation);
+        return;
+      }
       this.db.run(
         "INSERT INTO leases(session,task,role,gb,name,generation,phase,created,expires,skips,lanes,trial) VALUES(?,?,?,?,?,?,'queued',?,?,0,?,?)",
         session,

@@ -44,6 +44,7 @@ export async function develop(
   runner: Runner,
   profile: Profile,
   scenario?: Case,
+  limit = 9,
 ) {
   const base = profile.base,
     original = profile.files,
@@ -168,18 +169,28 @@ export async function develop(
   }
   let feedback = brief,
     previous = original;
-  for (let number = 1; number <= 9; number++) {
+  assert(Number.isSafeInteger(limit) && limit >= 1 && limit <= 9);
+  for (let number = 1; number <= limit; number++) {
     const slot = "developer-" + Math.ceil(number / 3);
     if (number % 3 === 1)
       await c.authorise(slot, grant("developer", JSON.stringify(paths)));
     const attempt = begin(c, "try/" + number, slot);
     const binding = { task: c.task, attempt, revision: digest(base, previous) };
+    // Have the actual developer pod confirm the exact input before a paid turn.
+    const loaded = await ask(slot, "load/" + number, {
+      action: "workspace",
+      operation: "load",
+      identity: binding,
+      original,
+      files: previous,
+    });
+    assert.deepEqual(loaded, { identity: binding, files: previous });
     const proposal = await ask(slot, "implement/" + number, {
       action: "implement",
       goal,
       criteria: plan.criteria,
       feedback,
-      files: previous,
+      files: loaded.files,
       binding,
       format:
         "JSON {binding:exact binding,files:complete updated files with the same paths and trailing newlines}. No commands.",
@@ -293,7 +304,9 @@ export async function develop(
       const draft = [
         "# Managed change",
         "Human review and merge required.",
-        goal,
+        JSON.parse(goal).objective,
+        JSON.parse(goal).criteria ||
+          "Acceptance criteria from plan: " + plan.criteria,
         "Base " + base,
         "Candidate " + revision,
         "Tested twice using node --test " + profile.test,
@@ -305,7 +318,13 @@ export async function develop(
         c.store.run("UPDATE tasks SET state='accepted' WHERE task=?", c.task);
       });
       await finish(slot);
-      return { revision, patch, draft };
+      return {
+        revision,
+        patch,
+        draft,
+        brief: feedback,
+        verification: { passed: true, revision, logHash: rerun.logHash },
+      };
     }
     if (tested.outcome !== reviewed.outcome || feedback.disagreement !== "none")
       await c.decision("resolve/" + number, { identity, feedback });

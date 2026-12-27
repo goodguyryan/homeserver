@@ -12,14 +12,14 @@
     <main>
       <h1>Managed change</h1>
       <div>
-        <button type="button" id="liveTab" aria-pressed="false">
+        <button type="button" id="liveTab" aria-pressed="true">
           Development
         </button>
-        <button type="button" id="fixtureTab" aria-pressed="true">
+        <button type="button" id="fixtureTab" aria-pressed="false">
           Scripted fixture
         </button>
       </div>
-      <section id="development" hidden>
+      <section id="development">
         <section>
           <span id="availability">Live admissions paused</span>
           <h2 id="requestTitle">Request a change</h2>
@@ -41,6 +41,9 @@
               >
             </div>
             <p id="scope"></p>
+            <button type="button" id="example" hidden>
+              Use port validation example
+            </button>
             <label
               >Objective<textarea
                 id="objective"
@@ -58,15 +61,26 @@
               ></textarea>
             </label>
             <p id="recipients">
-              OpenAI receives the objective, criteria and evidence for Astra and
-              Sol. DeepSeek receives scoped files, the objective, proposed
-              changes and check results. Submission requires a separate matching
-              run approval.
+              Save a request privately on this server for approval. Saving sends
+              nothing to providers. On live submission, OpenAI receives the
+              objective, criteria, file paths, worker findings, diff and check
+              evidence for Astra and Sol. DeepSeek receives the objective,
+              criteria, scoped files, proposed changes and check results. The
+              test script stays in the isolated workspace.
             </p>
             <p id="permission" role="status"></p>
-            <button id="submitLive" disabled>Submit live request</button>
+            <button type="button" id="startPool" hidden>
+              Enable shared worker pool
+            </button>
+            <div>
+              <button id="saveRequest" type="button" hidden>
+                Save for approval
+              </button>
+              <button id="submitLive" disabled>Submit live request</button>
+            </div>
           </form>
           <p role="status" id="message"></p>
+          <section id="proposals" hidden></section>
         </section>
         <div>
           <h2>Live requests</h2>
@@ -75,7 +89,7 @@
         </div>
         <section id="requests"></section>
       </section>
-      <div id="fixture">
+      <div id="fixture" hidden>
         <section>
           <h2>Greeting fixture</h2>
           <p>
