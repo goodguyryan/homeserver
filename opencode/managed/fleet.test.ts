@@ -302,7 +302,7 @@ import { projectPlan } from "./authority.js";
 import { startServer, model } from "./server.js";
 import { packet } from "./script.js";
 import { comparison, type Observation } from "./comparison.js";
-const observations: Observation[] = [];
+const matched: Observation[] = [];
 
 function solution(files: Tree, scenario: Case, defect: boolean) {
   const next = { ...files };
@@ -321,10 +321,18 @@ function solution(files: Tree, scenario: Case, defect: boolean) {
   }
   return next;
 }
-for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
+// The worker filter denies even loopback. Run the authenticated client separately
+// and exercise all three projects via the same Desk and queue without sockets.
+for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
+  const http = variant === "hosted";
+  const scenario: Case = http ? "bug" : variant;
   test(
-    "offline managed project, correction, replay and reconnect: " + scenario,
+    http
+      ? "hosted project submission, correction, reload and verified patch"
+      : "offline managed project, correction, replay and reconnect: " +
+          scenario,
     async (t) => {
+      const observations: Observation[] = http ? [] : matched;
       const { api, fleet, root } = await setup();
       t.after(() => fleet.ledger.close());
       const { profile, path } = synthetic(root, scenario);
@@ -466,41 +474,50 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       const service = new Sender(authority, () => principals, sender);
       service.restart();
       const app = new Hosted(root, fleet, desk);
-      const origin = "https://fixture.example.invalid";
-      const server = serve(app, "offline", origin);
-      server.listen(0, "127.0.0.1");
-      await once(server, "listening");
-      t.after(() => {
-        server.close();
-        server.closeAllConnections();
-      });
-      const addr = server.address();
-      assert(addr && typeof addr === "object");
-      const url = "http://127.0.0.1:" + addr.port + "/managed/development";
-      const headers = {
-        authorization:
-          "Basic " + Buffer.from("opencode:offline").toString("base64"),
-        origin,
-        "content-type": "application/json",
-        "x-managed": "development",
-      };
-      const post = (path: string, body: object) =>
-        fetch(url + "/" + path, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body),
+      let draft: string;
+      let post: ((path: string, body: object) => Promise<Response>) | undefined;
+      let status = async () => desk.status();
+      if (http) {
+        const origin = "https://fixture.example.invalid";
+        const server = serve(app, "offline", origin);
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        t.after(() => {
+          server.close();
+          server.closeAllConnections();
         });
-      assert.equal((await post("submit", req)).status, 409);
-      assert.equal(
-        (await post("save", { ...req, files: profile.files })).status,
-        409,
-      );
-      const saved = await post("save", req);
-      assert.equal(saved.status, 200);
-      const { draft } = await saved.json();
+        const addr = server.address();
+        assert(addr && typeof addr === "object");
+        const url = "http://127.0.0.1:" + addr.port + "/managed/development";
+        const headers = {
+          authorization:
+            "Basic " + Buffer.from("opencode:offline").toString("base64"),
+          origin,
+          "content-type": "application/json",
+          "x-managed": "development",
+        };
+        post = (path: string, body: object) =>
+          fetch(url + "/" + path, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+          });
+        assert.equal((await post("submit", req)).status, 409);
+        assert.equal(
+          (await post("save", { ...req, files: profile.files })).status,
+          409,
+        );
+        const saved = await post("save", req);
+        assert.equal(saved.status, 200);
+        draft = (await saved.json()).draft;
+        status = async () => (await fetch(url, { headers })).json();
+      } else {
+        assert.throws(() => desk.submit(req));
+        draft = desk.save(req);
+      }
       assert.equal(draft, scope(req, profile));
       assert.equal(desk.save({ ...req, id: randomUUID() }), draft);
-      const staged = await (await fetch(url, { headers })).json();
+      const staged = await status();
       assert.equal(staged.drafts.length, 1);
       assert.equal(staged.enabled, false);
       assert(!JSON.stringify(staged).includes("checks complete"));
@@ -534,11 +551,13 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
         approval: "offline",
       });
       assert.throws(() => desk.submit({ ...req, objective: "different" }));
-      assert.equal(
-        (await post("submit", { ...req, criteria: "other" })).status,
-        409,
-      );
-      assert.equal((await post("submit", req)).status, 200);
+      if (post) {
+        assert.equal(
+          (await post("submit", { ...req, criteria: "other" })).status,
+          409,
+        );
+        assert.equal((await post("submit", req)).status, 200);
+      } else assert.equal(desk.submit(req), req.id);
       assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
       let started = Date.now(),
         previousQueue = 0,
@@ -634,10 +653,15 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
           x.a.binding.generation.startsWith("p-"),
         ),
       );
-      assert.equal(
-        (await post("submit", { ...req, id: randomUUID() })).status,
-        200,
-      );
+      const recovered = await status();
+      assert.equal(recovered.jobs.length, 1);
+      assert.equal(recovered.jobs[0].result.patch, j.result.patch);
+      assert.equal(recovered.jobs[0].result.draft, j.result.draft);
+      if (post)
+        assert.equal(
+          (await post("submit", { ...req, id: randomUUID() })).status,
+          200,
+        );
       assert.equal(await service.next(), false);
       assert.equal(j.money.held, 213 * (2 + 3 * attempts));
       if (scenario === "bug") assert.equal(j.checks[0].passed, 0);
