@@ -1,6 +1,13 @@
 # Managed provider service
 
-Only the built-in two-file read-only profile is connected. Keep both admissions paused for rollout. A Git review, an account login and a live test approval are separate actions.
+The Development tab at `/managed/` supports the two-file inspection and pinned engineering projects. Keep both admissions paused for rollout. A Git review, an account login and a live test approval are separate actions.
+
+## Try the engineering workflow while paused
+
+1. Choose `port-loader` in Development. The first start seeds a synthetic Git snapshot with two editable files and a separate test. Choose an effort, use the example or type a request in plain language, then select **Save for approval**. This stores the objective, acceptance criteria and scope on the server without sending any prompts.
+2. Reopen the page. Load the saved request. Changing the effort or text creates a different scope. Live submission stays disabled without a matching approval. The inspection remains a separate read-only profile.
+3. For the first live run, complete the inspection procedure below. Before any project run, confirm the inspection on the same accounts has six native usage records, two settled Flash responses and no unknown liability. Review the exact project plan and obtain separate disclosure and inference approval.
+4. After approval, load the request, check scope and recipients, and submit once. A reconnect should show the same task and worker IDs. A clarification requires a revised request. After acceptance, download `candidate.diff` and `PR.md` and review the digest, tester and reviewer verdicts and fresh test replay. Nothing writes to the source checkout or publishes the change.
 
 ## Before rollout
 
@@ -56,6 +63,30 @@ Before requesting approval, verify active ChatGPT entitlement for both models, s
 Only after specific human approval, a trusted operator can submit a private JSON record on standard input to `managed_sender approve low`. No web setter exists. The record must carry the exact plan fields from the probe, the matching OpenAI account and Flash fingerprints, an approval reference, verified entitlement evidence, UTC epoch millisecond start and end, and the owner's chosen run limit in fen or explicit null. The nested funding record requires the Singapore month, CNY currency, confirmed isolation, reconciliation reference and expiry, current peak prices and price expiry. See `authority.ts` and `spend.ts` for the exact schema. The command repeats account checks before atomically creating the grant. Do not store the record in this repository. Never use a demonstration record as consent.
 
 With the worker pool enabled and the matching approval active, submit the fixed inspection in Development. Use the approved effort. Expected maximums are five Astra decisions including planning, one Sol consolidation and two Flash reads. Astra must get the verified port mismatch and two citations without the raw worker reports. There must be no patch or project execution. Check the native and Flash receipts, pod identities, releases and provider-side billing. Pause the worker pool separately. Use `managed_sender pause` to stop admissions and `managed_sender audit` for private evidence. The UI also supports cancellation and emergency disable. Only settle paid requests against authoritative per-request records using `managed_sender settle` with id, integer fen and receipt on stdin. Unknown bills remain reserved. Do not reissue a missing result.
+
+## Register a reviewed project
+
+Skip registration for the built-in port example. For other repositories prepare a private bundle from a trusted Git checkout using the reviewed commit and exact relative paths. Run from `opencode/managed` after the TypeScript build. Keep the destination outside the repository.
+
+```sh
+node dist/pack.js "$bundle" git "$repo" "$checkout" "$commit" "$test" "$source1" "$source2"
+```
+
+The second source is optional. The supported profile contains one or two regular UTF-8 source files with LF endings, up to 8192 bytes combined as JSON, and one reviewed, self-contained `.test.mjs` file up to 8192 bytes. Supply the full commit SHA. Check the selected bytes for sensitive information before transfer. Only the selected blobs are included. Uncommitted changes, Git history and credentials stay outside the bundle. This first runner supports Node tests with built-in dependencies, no package installation or arbitrary command. The isolated tester runs with a five-second limit and bounded output. A missing dependency fails the check.
+
+While paused, on the verified admin host with private access to the approved bundle, run `managed_sender register < "$bundle"`. Verify the returned snapshot hash against the preparation output. The same repository and revision cannot be rebound to different files. The private database retains project inputs and run evidence. Keep its storage and backups private.
+
+## Review one project request
+
+Use the saved scope from Development and the approved number of attempts, from one through nine. The following local operation reads the proposal and creates no grant.
+
+```sh
+printf '{"scope":"%s","attempts":%d}\n' "$scope" "$attempts" | managed_sender project-plan
+```
+
+Review the complete plan. Flash receives the objective, criteria, scoped source, candidate and check evidence. Sol receives findings, patch and check evidence. Astra receives the plan, authorisation proposals and consolidated evidence. The test script stays out of model prompts. One attempt allows at most 20 total calls including at most six Flash calls. A second attempt brings those maxima to 27 and nine. Use current verified pricing and the exact plan for the run ceiling.
+
+Only after explicit approval, supply `managed_sender approve-project "$effort"` with a private JSON record on stdin. Use the same verified account, funding, validity window and approval fields as the inspection. Copy the exact project plan into `plan`, copy its `scope`, `effort`, `providers`, `calls` and `attempts` to the top level, and include the reconciled inspection task ID in `inspection`. The sender rejects drift or missing proof. Approval alone never submits a request. After the task, confirm the sender paused and pause the shared worker pool separately.
 
 ## Recovery
 
