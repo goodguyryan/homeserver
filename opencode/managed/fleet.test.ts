@@ -8,6 +8,7 @@ import { Hosted } from "./hosted.js";
 import {
   type Assignment,
   type Receipt,
+  inputDigest,
   Session,
   verifyReceipt,
 } from "./contract.js";
@@ -84,7 +85,6 @@ test("one backfill, final slot contention and dependency headroom", () => {
   assert.throws(() => demand([item(3)]));
 });
 class Fake implements Cluster {
-  projects = false;
   pods = new Map<string, Pod>();
   sessions = new Map<string, Session>();
   seen = new Map<string, { a: Assignment; r: Receipt }>();
@@ -107,10 +107,7 @@ class Fake implements Cluster {
         podIP: "127.0.0.1",
       },
     });
-    this.sessions.set(
-      uid,
-      new Session(home(), uid, l.generation, l.role, this.projects),
-    );
+    this.sessions.set(uid, new Session(home(), uid, l.generation, l.role));
     if (this.ambiguous) {
       this.ambiguous = false;
       throw Error("connection lost");
@@ -297,14 +294,15 @@ import {
 } from "./candidate.js";
 import { Desk, scope } from "./desk.js";
 import { month, Spend } from "./spend.js";
-import { mediated, FlashSender } from "./inference.js";
+import { FlashSender } from "./inference.js";
 import type { Runner } from "./runner.js";
 import { git } from "./project.js";
-import { Local } from "./runner.js";
+import { register, projectCalls } from "./profiles.js";
+import { projectPlan } from "./authority.js";
 import { startServer, model } from "./server.js";
 import { packet } from "./script.js";
 import { comparison, type Observation } from "./comparison.js";
-const observations: Observation[] = [];
+const matched: Observation[] = [];
 
 function solution(files: Tree, scenario: Case, defect: boolean) {
   const next = { ...files };
@@ -323,14 +321,26 @@ function solution(files: Tree, scenario: Case, defect: boolean) {
   }
   return next;
 }
-for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
+// The worker filter denies even loopback. Run the authenticated client separately
+// and exercise all three projects via the same Desk and queue without sockets.
+for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
+  const http = variant === "hosted";
+  const scenario: Case = http ? "bug" : variant;
   test(
-    "offline managed project, correction, replay and reconnect: " + scenario,
+    http
+      ? "hosted project submission, correction, reload and verified patch"
+      : "offline managed project, correction, replay and reconnect: " +
+          scenario,
     async (t) => {
+      const observations: Observation[] = http ? [] : matched;
       const { api, fleet, root } = await setup();
       t.after(() => fleet.ledger.close());
-      api.projects = true;
-      const { profile, path } = synthetic(root);
+      const { profile, path } = synthetic(root, scenario);
+      const desk = managedDesk(fleet);
+      const separate = new SenderStore(join(root, "db"));
+      t.after(() => separate.db.close());
+      const authority = new Spend(separate);
+      register(separate, profile);
       const req = {
         id: randomUUID(),
         repo: profile.repo,
@@ -410,65 +420,111 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       }
       let principals = sessions;
       if (scenario === "trivial" && process.env.NODE_ENV !== "production") {
-        const site = await startServer(home(), (b) => {
-          const p = packet(b);
-          if (b.model === model("astra").id) {
-            assert(!JSON.stringify(b).includes(marker));
-            assert.equal(b.reasoning?.effort, "medium");
-            if (p.action === "plan")
-              return JSON.stringify({
-                criteria: req.criteria,
-                investigations: ["Inputs", "Defaults"],
-              });
-            assert.equal(p.action, "decide");
-            return JSON.stringify({ approve: p.payload });
-          }
-          assert.equal(b.model, model("sol").id);
-          assert.equal(p.action, "consolidate");
-          if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
-          return JSON.stringify({
-            summary: "Check boundaries",
-            disagreement: "none",
-            citations: p.refs,
-          });
-        });
-        t.after(site.close);
-        principals = new Local(site);
-      }
-      const desk: Desk = new Desk(fleet, [
-        {
-          profile,
-          scenario,
-          runner: () => {
-            const sender = new FlashSender(
-              desk.spend,
-              () => "offline",
-              async (_url, init) => {
-                const response = await flash(
-                  JSON.parse(String(init?.body)).messages[1].content,
-                );
-                return Response.json({
-                  model: "deepseek-flash",
-                  id: response.id,
-                  usage: { prompt_tokens: 12, completion_tokens: 5 },
-                  choices: [
-                    {
-                      finish_reason: "stop",
-                      message: { role: "assistant", content: response.text },
-                    },
-                  ],
+        const site = await startServer(
+          home(),
+          (b) => {
+            const p = packet(b);
+            if (b.model === model("astra").id) {
+              assert(!JSON.stringify(b).includes(marker));
+              assert.equal(b.reasoning?.effort, "medium");
+              if (p.action === "plan")
+                return JSON.stringify({
+                  criteria: req.criteria,
+                  investigations: ["Inputs", "Defaults"],
                 });
-              },
-            );
-            return mediated(
-              principals,
-              fleet.runner(),
-              sender.managed.bind(sender),
-            );
+              assert.equal(p.action, "decide");
+              return JSON.stringify({ approve: p.payload });
+            }
+            assert.equal(b.model, model("sol").id);
+            assert.equal(p.action, "consolidate");
+            if (!sol++) assert(JSON.stringify(p.reports).includes(marker));
+            return JSON.stringify({
+              summary: "Check boundaries",
+              disagreement: "none",
+              citations: p.refs,
+            });
           },
+          undefined,
+          undefined,
+          "loopback",
+        );
+        t.after(site.close);
+        principals = new CanaryPrincipals(site, authority, req.id);
+      }
+      const sender = new FlashSender(
+        authority,
+        () => "offline",
+        async (_url, init) => {
+          const response = await flash(
+            JSON.parse(String(init?.body)).messages[1].content,
+          );
+          return Response.json({
+            model: "deepseek-flash",
+            id: response.id,
+            usage: { prompt_tokens: 12, completion_tokens: 5 },
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { role: "assistant", content: response.text },
+              },
+            ],
+          });
         },
-      ]);
-      assert.throws(() => desk.submit(req));
+      );
+      const service = new Sender(authority, () => principals, sender);
+      service.restart();
+      const app = new Hosted(root, fleet, desk);
+      let draft: string;
+      let post: ((path: string, body: object) => Promise<Response>) | undefined;
+      let status = async () => desk.status();
+      if (http) {
+        const origin = "https://fixture.example.invalid";
+        const server = serve(app, "offline", origin);
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        t.after(() => {
+          server.close();
+          server.closeAllConnections();
+        });
+        const addr = server.address();
+        assert(addr && typeof addr === "object");
+        const url = "http://127.0.0.1:" + addr.port + "/managed/development";
+        const headers = {
+          authorization:
+            "Basic " + Buffer.from("opencode:offline").toString("base64"),
+          origin,
+          "content-type": "application/json",
+          "x-managed": "development",
+        };
+        post = (path: string, body: object) =>
+          fetch(url + "/" + path, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+          });
+        assert.equal((await post("submit", req)).status, 409);
+        assert.equal(
+          (await post("save", { ...req, files: profile.files })).status,
+          409,
+        );
+        const saved = await post("save", req);
+        assert.equal(saved.status, 200);
+        draft = (await saved.json()).draft;
+        status = async () => (await fetch(url, { headers })).json();
+      } else {
+        assert.throws(() => desk.submit(req));
+        draft = desk.save(req);
+      }
+      assert.equal(draft, scope(req, profile));
+      assert.equal(desk.save({ ...req, id: randomUUID() }), draft);
+      const staged = await status();
+      assert.equal(staged.drafts.length, 1);
+      assert.equal(staged.enabled, false);
+      assert(!JSON.stringify(staged).includes("checks complete"));
+      assert.equal(await service.next(), false);
+      const plan = projectPlan(authority, draft, 2);
+      assert.equal(plan.calls, projectCalls(2));
+      assert.equal(plan.flashCalls, 9);
       const now = Date.now(),
         zone = "Asia/Singapore",
         end = now + 180000;
@@ -490,15 +546,21 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
         effort: req.effort,
         start: now,
         end,
-        calls: 50,
+        calls: plan.calls,
         fen: 2000,
         approval: "offline",
       });
       assert.throws(() => desk.submit({ ...req, objective: "different" }));
-      assert.equal(desk.submit(req), req.id);
+      if (post) {
+        assert.equal(
+          (await post("submit", { ...req, criteria: "other" })).status,
+          409,
+        );
+        assert.equal((await post("submit", req)).status, 200);
+      } else assert.equal(desk.submit(req), req.id);
       assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
-      const app = new Hosted(root, fleet, desk);
       let started = Date.now(),
+        previousQueue = 0,
         peak = 0,
         completed = 0;
       const sample = {
@@ -519,6 +581,7 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       };
       for (let n = 0; n < 4000; n++) {
         await app.tick();
+        await service.next();
         await wait(12);
         const job = desk.status().jobs[0];
         peak = Math.max(peak, app.status().allocatedGB);
@@ -526,12 +589,19 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
         if (attempt && ["passed", "failed"].includes(String(attempt.state))) {
           const finished = Date.now(),
             ok = attempt.state === "passed";
+          // Cumulative worker wait, including simultaneous waits. Only count
+          // a reused developer's initial admission once across corrections.
+          const queue = job.workers.reduce(
+            (total, w) => total + Number(w.queueMs ?? 0),
+            0,
+          );
           observations.push({
             ...sample,
             arm: "hybrid",
             attempt: completed + 1,
             retries: completed,
             elapsedMs: finished - started,
+            queueMs: queue - previousQueue,
             peakGB: peak,
             outcome: ok ? "accepted" : "failed",
             checks: ok
@@ -540,6 +610,7 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
             models: ["Astra double", "Sol double", "Flash double"],
           });
           completed++;
+          previousQueue = queue;
           started = finished;
           peak = 0;
         }
@@ -552,6 +623,46 @@ for (const scenario of ["bug", "trivial", "multi"] as Case[]) {
       const j = desk.status().jobs[0];
       assert.equal(j.state, "accepted", JSON.stringify(j));
       assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);
+      assert.equal(j.result.verification.revision, j.result.revision);
+      const checked = [...api.seen.values()].find(
+        ({ a }) => a.binding.role === "tester",
+      )!.a;
+      const bad = structuredClone(checked);
+      bad.prompt =
+        "P2:" +
+        JSON.stringify({
+          ...JSON.parse(checked.prompt.slice(3)),
+          check: "throw Error()\n",
+        });
+      bad.binding.input = inputDigest(bad.prompt, bad.badReviews);
+      // Even a well-formed delivery cannot replace the precommitted test.
+      assert.throws(() =>
+        new Session(
+          home(),
+          bad.binding.uid,
+          bad.binding.generation,
+          "tester",
+        ).run(bad),
+      );
+      assert(!JSON.stringify(j).includes("checks complete"));
+      assert(!JSON.stringify(j).includes(marker));
+      assert.equal(desk.spend.status().reason, "Paused");
+      assert(!desk.status().drafts.length);
+      assert(
+        [...api.seen.values()].every((x) =>
+          x.a.binding.generation.startsWith("p-"),
+        ),
+      );
+      const recovered = await status();
+      assert.equal(recovered.jobs.length, 1);
+      assert.equal(recovered.jobs[0].result.patch, j.result.patch);
+      assert.equal(recovered.jobs[0].result.draft, j.result.draft);
+      if (post)
+        assert.equal(
+          (await post("submit", { ...req, id: randomUUID() })).status,
+          200,
+        );
+      assert.equal(await service.next(), false);
       assert.equal(j.money.held, 213 * (2 + 3 * attempts));
       if (scenario === "bug") assert.equal(j.checks[0].passed, 0);
       assert.equal(j.workers.filter((w) => w.role === "developer").length, 1);
@@ -682,7 +793,7 @@ test("development migration on a disposable Phase 3 copy preserves simulated hol
 
 import { canary, canaryFile, canaryObjective } from "./candidate.js";
 import { CanaryPrincipals } from "./bridge.js";
-import { canaryDesk, Sender } from "./relay.js";
+import { managedDesk, Sender } from "./relay.js";
 import { Store as SenderStore } from "./control.js";
 import { serve } from "./hosted.js";
 import { once } from "node:events";
@@ -691,7 +802,6 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   const { fleet, root, api } = await setup();
   t.after(() => fleet.ledger.close());
   const profile = canary();
-  assert(!api.projects);
   assert(!canaryFile(profile.base, profile.files));
   assert(!canaryFile(profile.base, { "guide.txt": "other content" }));
   const req = {
@@ -759,7 +869,7 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
     t.after(site.close);
     principals = new CanaryPrincipals(site, authority, req.id);
   }
-  const desk = canaryDesk(fleet);
+  const desk = managedDesk(fleet);
   const sender = new FlashSender(
     authority,
     () => "double",
@@ -848,11 +958,38 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   }
   const first = await client();
   t.after(first.close);
+  const available = await first.status();
+  assert.equal(available.enabled, true);
+  assert.deepEqual(available.profiles[0].windows, [
+    { effort: "low", expires: end, calls: 8, fen: 426 },
+  ]);
+  assert.equal((await first.submit({ ...req, effort: "high" })).status, 409);
+  const policy = String(
+    fleet.db.one("SELECT policy FROM allowances WHERE id=?", req.id)!.policy,
+  );
+  for (const change of [
+    { scope: "unrelated" },
+    { effort: "high" },
+    { end: now },
+    { start: end },
+  ]) {
+    fleet.db.run(
+      "UPDATE allowances SET policy=? WHERE id=?",
+      JSON.stringify({ ...JSON.parse(policy), ...change }),
+      req.id,
+    );
+    const denied = await first.status();
+    assert.equal(denied.enabled, false);
+    assert.deepEqual(denied.profiles[0].windows, []);
+    assert.equal((await first.submit(req)).status, 409);
+  }
+  fleet.db.run("UPDATE allowances SET policy=? WHERE id=?", policy, req.id);
   assert.equal(
     (await first.submit({ ...req, criteria: "edit files" })).status,
     409,
   );
   assert.equal((await first.submit(req)).status, 200);
+  assert.equal((await first.status()).enabled, false);
   first.close();
   for (let n = 0; n < 3000; n++) {
     await app.tick();
@@ -867,6 +1004,21 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   assert.equal(status.jobs.length, 1);
   const [job] = status.jobs;
   assert.equal(job.state, "inspected");
+  assert.equal(job.usage.bound, false);
+  assert.deepEqual(job.usage.subscription, []);
+  assert.deepEqual(job.usage.flash, {
+    model: "deepseek/deepseek-flash",
+    releases: 2,
+    observed: 2,
+    input: 30,
+    output: 20,
+  });
+  assert(job.elapsedMs > 0 && job.peakGB > 0 && job.peakGB <= 20);
+  assert(
+    job.workers.some(
+      (w: { queueMs: number | null }) => w.queueMs !== null && w.queueMs >= 0,
+    ),
+  );
   assert.equal(
     separate.all("SELECT 1 FROM provider_queue WHERE state='done'").length,
     10,

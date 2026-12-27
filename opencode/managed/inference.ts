@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { Endpoint, Runner, Worker } from "./runner.js";
 import { models, model } from "./server.js";
 import { grant } from "./control.js";
+import { projectTurn } from "./projectTurns.js";
 import { hash } from "./project.js";
 import { digest, canary, canaryFile } from "./candidate.js";
 import { Spend, flashRoute, outputLimit, type Intent } from "./spend.js";
@@ -109,6 +110,12 @@ export function managedTurn(
       spend.active(String(row.task)) &&
       prompt.startsWith("P2:"),
   );
+  if (
+    row.base !== canary().base &&
+    db.one("SELECT 1 FROM sqlite_master WHERE name='project_drafts'") &&
+    db.one("SELECT 1 FROM project_drafts WHERE scope=?", row.approvalScope)
+  )
+    projectTurn(db, w, row, prompt);
   if (w.role === "astra") {
     assert(
       row.slot === "astra" && row.scope === "authority" && row.receipt === null,

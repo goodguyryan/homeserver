@@ -67,7 +67,7 @@ async function refresh() {
         : confirm(
             "Have you verified the image, quota, access controls and network isolation on this cluster?",
           ) && action("enable", { checked: true });
-    const list = el("article");
+    const list = el("#fixture article");
     const expanded = new Set(
       [...list.querySelectorAll("details[open]")].map((x) => x.id),
     );
@@ -122,6 +122,10 @@ let profiles = [],
   busy = false,
   connected = false;
 const disclosure = el("#recipients").textContent;
+const money = (n) => (n == null ? "unknown" : "¥" + (n / 100).toFixed(2));
+let poolReady = false,
+  receivedAt = 0,
+  serverTime = 0;
 function selectTab(live) {
   el("#fixture").hidden = live;
   el("#development").hidden = !live;
@@ -134,6 +138,7 @@ el("#fixtureTab").onclick = () => selectTab(false);
 function selected() {
   const profile = profiles[el("#profile").selectedIndex];
   const readOnly = profile?.mode === "inspect";
+  el("#example").hidden = profile?.repo !== "port-loader";
   const objective = el("#objective"),
     criteria = el("#criteria");
   if (readOnly) {
@@ -156,18 +161,93 @@ function selected() {
       profile.paths.join(", ") +
       (readOnly ? "" : " · node --test " + profile.test)
     : "No repository is approved. No data will be sent.";
-  el("#submitLive").disabled = !connected || busy || !profile;
+  el("#requestTitle").textContent = readOnly
+    ? "Inspect two synthetic files"
+    : "Request a change";
+  const effort = el("#reasoning").value;
+  const grants = (profile?.windows || []).filter(
+    (g) => g.expires > serverTime + performance.now() - receivedAt,
+  );
+  const match = grants.find(
+    (g) =>
+      g.effort === effort &&
+      (readOnly ||
+        (g.objective === objective.value && g.criteria === criteria.value)),
+  );
+  el("#saveRequest").hidden = !profile || readOnly;
+  el("#saveRequest").disabled =
+    busy || !effort || !objective.value.trim() || !!match;
+  const permission = [];
+  if (profile) {
+    if (readOnly && !grants.length)
+      permission.push("No unused approval for this inspection.");
+    if (!readOnly && !match)
+      permission.push(
+        "Live submission requires approval for these exact words, revision and effort.",
+      );
+    for (const g of readOnly ? grants : match ? [match] : []) {
+      const expires = new Date(g.expires).toLocaleString("en-SG", {
+        timeZone: "Asia/Singapore",
+      });
+      permission.push(
+        "Approved effort " +
+          g.effort +
+          " until " +
+          expires +
+          " SGT · up to " +
+          g.calls +
+          " calls · " +
+          (g.fen === null
+            ? "no run spending cap"
+            : "run limit " + money(g.fen)),
+      );
+    }
+    if (readOnly && grants.length && !match)
+      permission.push("Choose an approved effort.");
+  }
+  if (!poolReady) permission.push("Shared worker pool paused or unavailable.");
+  el("#startPool").hidden = poolReady || !match || busy;
+  el("#permission").textContent = permission.join(" ");
+  el("#submitLive").disabled =
+    !connected || busy || !profile || !effort || !match;
   return profile;
 }
 el("#profile").onchange = selected;
+el("#startPool").onclick = async () => {
+  if (
+    !confirm(
+      "Have you verified the image, quota, access controls and network isolation? This enables the shared pool including the scripted fixture.",
+    )
+  )
+    return;
+  try {
+    await api("enable", { checked: true });
+  } catch {
+    el("#message").textContent =
+      "Pool unavailable. Check the controller and isolation state.";
+  }
+  await refreshLive();
+};
+el("#reasoning").onchange = selected;
+el("#example").onclick = () => {
+  el("#objective").value =
+    "Fix port validation. Accept integers from 1 to 65535 and decimal strings. Reject invalid values with a useful port error.";
+  el("#criteria").value =
+    "Prefer environment over configuration, then the default. Keep the service label and default port unchanged.";
+  selected();
+  el("#objective").focus();
+};
+el("#objective").oninput = el("#criteria").oninput = selected;
 async function development(path, data) {
-  if (path === "submit") busy = true;
+  if (path === "submit" || path === "save") busy = true;
   selected();
   try {
     const result = await api("development/" + path, data);
     el("#message").textContent = result.id
       ? "Request saved · " + result.id
-      : "Control updated";
+      : result.draft
+        ? "Saved on this server for approval. No model was called."
+        : "Control updated";
     if (result.id) el("#request").reset();
   } catch {
     el("#message").textContent =
@@ -177,11 +257,16 @@ async function development(path, data) {
     await refreshLive();
   }
 }
-el("#request").onsubmit = (e) => {
-  e.preventDefault();
+function sendRequest(save) {
   const p = selected();
-  if (!p || busy || !connected) return;
-  development("submit", {
+  if (
+    !p ||
+    (save
+      ? el("#saveRequest").hidden || el("#saveRequest").disabled
+      : el("#submitLive").disabled)
+  )
+    return;
+  development(save ? "save" : "submit", {
     id: crypto.randomUUID(),
     repo: p.repo,
     base: p.base,
@@ -189,18 +274,96 @@ el("#request").onsubmit = (e) => {
     objective: el("#objective").value,
     criteria: el("#criteria").value,
   });
+}
+el("#saveRequest").onclick = () => sendRequest(true);
+el("#request").onsubmit = (e) => {
+  e.preventDefault();
+  sendRequest(false);
 };
+function showDrafts(drafts) {
+  const box = el("#proposals");
+  box.hidden = !drafts.length;
+  const item = document.createDocumentFragment();
+  if (drafts.length) add(item, "h2", "Saved requests");
+  for (const { request: r, scope, approval } of drafts) {
+    const d = add(item, "article", "");
+    add(
+      d,
+      "strong",
+      r.repo +
+        " · " +
+        r.effort +
+        " · " +
+        (approval ? "Approved" : "Awaiting approval"),
+    );
+    add(d, "p", r.objective);
+    if (r.criteria) add(d, "p", r.criteria);
+    add(d, "code", "Scope " + scope);
+    const bar = add(d, "div", "");
+    add(bar, "button", "Load request").onclick = () => {
+      el("#profile").selectedIndex = profiles.findIndex(
+        (p) => p.repo === r.repo && p.base === r.base,
+      );
+      selected();
+      el("#reasoning").value = r.effort;
+      el("#objective").value = r.objective;
+      el("#criteria").value = r.criteria;
+      selected();
+      el("#objective").focus();
+    };
+    if (!approval)
+      add(bar, "button", "Discard").onclick = () =>
+        development("discard", { scope });
+  }
+  box.replaceChildren(item);
+}
 el("#pauseLive").onclick = () => development("pause", {});
 el("#kill").onclick = () => {
   if (confirm("Disable all managed sends until operator recovery?"))
     development("disable", {});
 };
+function showUsage(row, usage) {
+  if (!usage.bound) {
+    add(row, "p", "No verified provider binding. Live usage unknown.");
+    return;
+  }
+  add(row, "strong", "Provider evidence");
+  for (const u of [...usage.subscription, usage.flash]) {
+    const info = [
+      u.model,
+      u.releases + " releases",
+      u.observed + " responses with usage",
+    ];
+    if (u.releases > u.observed) info.push("incomplete usage");
+    if (u.observed) {
+      info.push(u.input + " input tokens", u.output + " output tokens");
+      if (u.reasoning != null)
+        info.push(
+          u.reasoning + " reasoning",
+          u.cacheRead + " cache read",
+          u.cacheWrite + " cache write",
+        );
+    }
+    add(row, "p", info.join(" · "));
+  }
+  add(
+    row,
+    "p",
+    "Token counts cover observed responses only. ChatGPT quota consumption is unknown.",
+  );
+}
+let refreshSequence = 0;
 async function refreshLive() {
   if (el("#development").hidden) return;
+  const sequence = ++refreshSequence;
+  const sentAt = performance.now();
   try {
     const s = await api("development");
+    if (sequence !== refreshSequence) return;
     connected = s.enabled;
-    const money = (n) => (n === null ? "unknown" : "¥" + (n / 100).toFixed(2));
+    poolReady = s.poolReady;
+    receivedAt = sentAt;
+    serverTime = s.now;
     const b = s.budget;
     el("#budget").textContent = [
       b.period + " SGT",
@@ -215,26 +378,44 @@ async function refreshLive() {
       .join(" · ");
     el("#availability").textContent = connected
       ? "Live · approved runs only"
-      : "Live admissions paused";
+      : s.jobs.some((j) => ["queued", "running"].includes(j.state))
+        ? "Run in progress · new admissions closed"
+        : "Live admissions paused";
     if (
       JSON.stringify(profiles) !== JSON.stringify(s.profiles) ||
       !el("#profile").length
     ) {
-      profiles = s.profiles;
       const menu = el("#profile");
+      const previous = profiles[menu.selectedIndex];
+      profiles = s.profiles;
       menu.replaceChildren();
       if (!profiles.length)
         add(menu, "option", "No approved revisions").value = "";
       for (const p of profiles) add(menu, "option", p.repo + " @ " + p.base);
-      if (profiles.length > 1) menu.selectedIndex = -1;
+      if (profiles.length > 1) {
+        const prior = profiles.findIndex(
+          (p) => p.repo === previous?.repo && p.base === previous.base,
+        );
+        menu.selectedIndex =
+          prior >= 0
+            ? prior
+            : profiles.findIndex((p) => p.repo === "port-loader");
+      }
     }
+    showDrafts(s.drafts || []);
     const rows = document.createDocumentFragment();
     for (const j of s.jobs) {
       const row = add(rows, "section", "");
       add(
         row,
         "strong",
-        j.state + " · " + j.request.repo + " · " + j.request.effort,
+        (j.usage.bound ? "Live" : "Unverified") +
+          " · " +
+          j.state +
+          " · " +
+          j.request.repo +
+          " · " +
+          j.request.effort,
       );
       add(row, "p", j.request.objective);
       add(row, "code", "Base " + j.request.base);
@@ -250,9 +431,13 @@ async function refreshLive() {
           " settled · " +
           (j.money.held / 100).toFixed(2) +
           " reserved · " +
-          j.money.calls +
-          " calls",
+          j.peakGB +
+          "G peak reserved" +
+          (j.elapsedMs == null
+            ? ""
+            : " · " + (j.elapsedMs / 1000).toFixed(2) + " s elapsed"),
       );
+      showUsage(row, j.usage);
       if (["queued", "running"].includes(j.state))
         add(row, "button", "Cancel").onclick = () =>
           development("cancel", { id: j.id });
@@ -264,6 +449,8 @@ async function refreshLive() {
             w.role,
             w.uid || w.id,
             w.phase,
+            w.gb ? w.gb + "G" : "",
+            w.queueMs == null ? "" : w.queueMs + " ms queued",
             w.phase === "queued" ? "#" + w.position : "",
           ]
             .filter(Boolean)
@@ -273,25 +460,43 @@ async function refreshLive() {
         row,
         "pre",
         JSON.stringify(
-          { attempts: j.attempts, checks: j.checks, review: j.reviews },
+          {
+            attempts: j.attempts,
+            checks: j.checks,
+            review: j.reviews,
+            freshReplay: j.result?.verification,
+          },
           null,
           2,
         ),
       );
-      for (const v of [
-        j.result?.clarification,
-        j.result?.patch,
-        j.result?.draft,
-      ])
-        if (v) add(row, "pre", v);
+      if (j.result?.clarification)
+        add(row, "p", "Astra needs clarification · " + j.result.clarification);
+      for (const [name, content] of [
+        ["candidate.diff", j.result?.patch],
+        ["PR.md", j.result?.draft],
+      ]) {
+        if (!content) continue;
+        const link = add(row, "a", "Download " + name);
+        link.download = name;
+        link.href =
+          "data:text/plain;charset=utf-8," + encodeURIComponent(content);
+        add(row, "pre", content);
+      }
     }
     if (!s.jobs.length) add(rows, "p", "No live requests yet.");
     el("#requests").replaceChildren(rows);
   } catch {
+    if (sequence !== refreshSequence) return;
     connected = false;
+    poolReady = false;
+    el("#permission").textContent = "";
+    profiles = [];
+    el("#profile").replaceChildren();
     el("#budget").textContent = "Ledger unavailable";
     el("#availability").textContent = "Disconnected · retrying";
   }
   selected();
 }
+refreshLive();
 setInterval(refreshLive, 3000);

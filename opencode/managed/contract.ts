@@ -72,6 +72,10 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
         assert.deepEqual(v.files, p.files);
         break;
       case "developer":
+        if (p.operation === "load") {
+          assert.deepEqual(v.files, p.files);
+          break;
+        }
         assert(
           typeof v.patch === "string" &&
             v.patch &&
@@ -139,6 +143,26 @@ export function inputDigest(prompt: string, badReviews: number) {
   return hash(JSON.stringify({ prompt, badReviews }));
 }
 
+// The controller commits the approved inputs into the immutable pod generation.
+// The worker can verify them locally without reading state or holding credentials.
+export function projectGeneration(
+  task: string,
+  session: string,
+  role: string,
+  base: string,
+  packet: object,
+) {
+  const p = packet as import("./candidate.js").Workspace;
+  assert(/^[a-f0-9]{40}$/.test(base) && !p.scenario);
+  if (role === "tester") assert(p.test && p.check);
+  else assert(p.test === undefined && p.check === undefined);
+  return (
+    "p-" +
+    hash(
+      JSON.stringify([task, session, role, base, p.original, p.test, p.check]),
+    ).slice(0, 58)
+  );
+}
 // A pod owns one session. A repeat reads the same promise even while execution is in flight.
 export class Session {
   private active?: Binding;
@@ -148,7 +172,6 @@ export class Session {
     readonly uid: string,
     readonly generation: string,
     readonly role: string,
-    private readonly projects = false,
   ) {}
   run(a: Assignment) {
     const { binding: b, prompt, badReviews } = a;
@@ -178,7 +201,9 @@ export class Session {
     const packet = JSON.parse(prompt.slice(3));
     if (packet.action === "workspace") {
       assert(
-        (this.projects ||
+        ((b.generation.startsWith("p-") &&
+          b.generation ===
+            projectGeneration(b.task, b.session, b.role, b.base, packet)) ||
           (b.role === "flash" && canaryFile(b.base, packet.files))) &&
           prompt.startsWith("P2:") &&
           packet.identity.task === b.task &&
@@ -192,6 +217,7 @@ export class Session {
         text,
       }));
     }
+    assert(!b.generation.startsWith("p-"));
     return (this.result = operate(this.dir, b.role, b.base, prompt, {
       badReviews,
     }).then((text) => ({

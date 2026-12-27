@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { canary, canaryObjective } from "./candidate.js";
-import { scope } from "./desk.js";
+import { scope, draft, describe, catalog, projectCalls } from "./profiles.js";
 import { managedTurn } from "./inference.js";
 import { hash } from "./project.js";
 import { permitted } from "./relay.js";
@@ -17,6 +17,7 @@ import {
 import type { Ticket } from "./nativeGuard.js";
 
 export function authority(spend: Spend) {
+  catalog(spend.db);
   spend.db.db.exec(`
  CREATE TABLE IF NOT EXISTS provider_approval(
  task TEXT PRIMARY KEY REFERENCES allowances(id),account TEXT NOT NULL,flash TEXT NOT NULL,entitlement TEXT NOT NULL);
@@ -119,13 +120,73 @@ export function approveCanary(
   account: string,
   key: string,
 ) {
-  const plan = proposal(record.effort),
-    db = spend.db;
+  return provision(spend, record, account, key, proposal(record.effort), 2);
+}
+
+// Projects can be staged while paused. An operator must separately attest
+// the completed inspection on the SAME accounts before any project release.
+export function projectPlan(spend: Spend, key: string, attempts: number) {
+  assert(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 9);
+  const { request, profile } = draft(spend.db, key);
+  const { objective, criteria, effort } = request;
+  // Up to 3 explorers, Sol and resolution, 7 calls/correction including
+  // disagreement, one developer grant per 3 tries, fresh verification + acceptance.
+  return {
+    scope: key,
+    objective,
+    criteria,
+    effort,
+    ...describe(profile),
+    attempts,
+    providers: [models.astra, models.sol, models.flash],
+    calls: projectCalls(attempts),
+    flashCalls: 3 + 3 * attempts,
+  };
+}
+
+export function approveProject(
+  spend: Spend,
+  record: Approval & {
+    attempts: number;
+    inspection: string;
+    plan: ReturnType<typeof projectPlan>;
+  },
+  account: string,
+  key: string,
+) {
+  const plan = projectPlan(spend, record.scope, record.attempts);
+  assert.deepEqual(record.plan, plan);
+  assert(record.effort === plan.effort);
+  const proof = spend.db.one(
+    `SELECT 1 FROM development d JOIN provider_approval p ON p.task=d.id
+    WHERE d.id=? AND d.state='inspected' AND p.account=? AND p.flash=?
+    AND (SELECT count(*) FROM native_sends s JOIN native_usage u USING(message) WHERE s.task=d.id AND s.account=p.account)=6
+    AND (SELECT count(*) FROM liability l WHERE l.run=d.id AND l.usage IS NOT NULL AND l.actual IS NOT NULL)=2`,
+    record.inspection,
+    account,
+    hash(key),
+  );
+  assert(
+    proof,
+    "complete the same-account inspection and reconcile its charges first",
+  );
+  return provision(spend, record, account, key, plan, plan.flashCalls);
+}
+
+function provision(
+  spend: Spend,
+  record: Approval,
+  account: string,
+  key: string,
+  plan: ReturnType<typeof proposal>,
+  flashCalls: number,
+) {
+  const db = spend.db;
   const { start, end, fen, funding, approval, entitlement } = record;
   assert.deepEqual(record.providers, plan.providers);
   assert(
     record.scope === plan.scope &&
-      record.calls === 8 &&
+      record.calls === plan.calls &&
       record.account === account &&
       record.flash === hash(key),
   );
@@ -138,7 +199,8 @@ export function approveCanary(
       end <= Math.min(funding.priceUntil, funding.validUntil),
   );
   const maximum =
-    2 * upperFen(1048576, outputLimit, funding.miss, funding.generated);
+    flashCalls *
+    upperFen(1048576, outputLimit, funding.miss, funding.generated);
   assert(fen === null || fen >= maximum, "insufficient run allowance");
   const id = randomUUID();
   spend.provision(funding, () => {
@@ -160,7 +222,7 @@ export function approveCanary(
       kind: "managed",
       scope: plan.scope,
       effort: record.effort,
-      calls: 8,
+      calls: plan.calls,
       fen,
       start,
       end,
@@ -241,6 +303,7 @@ export function releaseNative(
             current.grant_id,
             current.scope,
             current.turnKey,
+            ...(current.base === canary().base ? [] : [current.digest]),
             [],
           ]),
         ),

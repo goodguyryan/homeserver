@@ -1,8 +1,39 @@
 # Managed OpenCode Phase 4
 
-**26 December 2026 · [PR 23](https://github.com/goodguyryan/homeserver/pull/23) merged at `e1c9713a6e60f9e6a470cf8b516e7b1ef9c75f0b`.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
+**27 December 2026 · [PR 24](https://github.com/goodguyryan/homeserver/pull/24) merged at `6bfa6c7cb923c754a772341d95e3927abdca3265`.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
 
-## Phase 4.2 provider deployment under review
+## Hosted regression after PR 24
+
+Both Argo applications were synced and healthy at the merge. The provider pod was 2/2 ready on the reviewed images. All three storage claims were bound. The ordinary server and nine prior tasks were unchanged. Both worker nodes passed the isolation, policy removal, recovery and cleanup checks. The managed probe found no active ChatGPT connection or mounted Flash key. The ordinary server's credentials do not establish this dedicated server's authority.
+
+The private scripted greeting ran once at high effort. A reload during exploration recovered the same task. Two 2G explorers, a 4G developer, a 2G tester and a 2G reviewer used distinct pods on both nodes. Observed peak was 8G out of 20G. Individual queue waits were 416–623 ms. Acceptance took 30.436 seconds and all five reservations were released by 32.472 seconds, each with one receipt. Tester and reviewer passed the same candidate. Applying the displayed patch to a disposable LF checkout passed syntax, exact content and digest verification. The fixture ledger reached 58 simulated fen. Both admissions were paused with zero worker allocation and no managed provider requests, charges or holds.
+
+## Hosted engineering in [PR 25](https://github.com/goodguyryan/homeserver/pull/25)
+
+The review branch connects the private Development composer to the project runner. The controller seeds a pinned port-loader Git example. A user can select a revision, type an objective and acceptance criteria, choose effort and save a request while inference stays paused. The browser cannot register code, issue grants or choose a shell command. The operator can prepare a second reviewed repository from its committed blobs. See the [project walkthrough](deploy/provider.md).
+
+The same sender handles the initial inspection and approved engineering turns. Project approval requires a completed inspection with matching account bindings, six native responses and two settled Flash responses. A fresh run grant binds the request text, exact source bytes, test, model list and attempt bound. The worker generation binds the approved input to that session. The tester receives a fixed Node test and a fresh independent worker repeats it before final acceptance. The reviewer replays the patch separately. The server retains the result and serves the diff and PR draft for human review. No generated code is pushed.
+
+The supported first project shape is one or two small text files and a self-contained Node test. Arbitrary build commands and dependency installation are outside this profile. The ordinary server cannot attest the dedicated guard's final HTTP request. The credential boundary therefore remains separate. No credential was copied from ordinary chat.
+
+The [project image workflow](https://github.com/goodguyryan/homeserver/actions/runs/52120136512) built `81a7a78a04c88825aebbdd41eeb2fb7059fbe13b`. GHCR verified the tag and digest `sha256:e85d5cf98f4ab2367b5df0bd7350203dc4de9cb61bef644af0a6ec5a0efe5cd8`, config hash, source, linux/amd64 and user 1000:1000. The workflow passed 35 container checks, dedicated CLI startup and three isolated project tests. Three CLI tests run outside the production image. The first project image attempt put the HTTP test client inside the network-denied worker. The corrected version exercises the browser API separately and repeats all three project cases under the existing worker filter. All 22 rendered resources matched Git and validated against the Kubernetes 1.36.2 schema with IntOrString support. The watched diff changes five managed pins only.
+
+Repeat locally with `npm.cmd run regression` from `opencode/managed`. The local suite passed 59 tests, admission and the demo. The scripted arms all accepted three tasks. Only hybrid retried once after the injected defect. The comparison includes failed attempts in spend and reports cumulative worker wait, which can overlap across pods. Missing tokens, quota consumption and unmeasured baseline allocations stay unknown. These timings measure the offline harness only.
+
+After human merge, follow the [provider runbook](deploy/provider.md) at the actual merge revision. Verify the updated pins and unchanged storage, run the two-node checks and a single scripted greeting, then pause the pool. Open Development and confirm the inspection is read-only and submission stays disabled without the matching grant. Roll back through a reviewed revert of the pin change to the PR 24 digest below. Preserve all claims and pause both admissions before rollout or rollback.
+
+The Development tab filters the fixed inspection by exact scope, effort and unused approval window. It shows the Singapore expiry, call allowance and run limit separately from the uncapped monthly Flash policy. Only the server can admit a request. Refreshing a submitted scope returns its original task. The composer stays separate from ordinary chat.
+
+The task view separates native releases from Flash reservations and counts replies with observed tokens by model. Missing usage stays unknown. A release cannot establish delivery, entitlement, quota consumption or payment. The UI omits account fingerprints, provider request identifiers, raw messages and approval records. Timing uses persisted task completion and per-worker waits. Peak reservation uses overlapping admission intervals through release. Existing finished tasks without a recorded end retain unknown duration. The additional completion table is independent of the old development table and can remain in place on rollback.
+
+| Phase | Evidence | Still required |
+| --- | --- | --- |
+| 4.1 | Paused ledger, Singapore month, no monthly Flash cap, bounded grants and uncertain holds tested offline | Reconcile current account scope, funding, prices and entitlement before any approval |
+| 4.2 | Dedicated sender and guarded server deployed, local subscription and Flash doubles tested | Dedicated login, mounted key, account checks and explicit two-file approval followed by wire and billing verification |
+| 4.3 | Plain-language request, saved proposal, exact approval, authenticated submission, correction, reconnect and artifact retrieval exercised offline | Verify the deployed composer, real provider decisions, cancellation and reconnect after activation |
+| 4.4 | Pinned snapshot importer, shared project queue, worker replay, tests and independent review. Three matched synthetic tasks across three offline arms, intentional bug corrected on retry | Approve a real pinned repository, files, test command and recipients. Run independent project checks and authorised matched live comparisons. Single-model benchmark replies are still scripted |
+
+## Phase 4.2 provider deployment in PR 24
 
 The merge of PR 23 preserved the PR 22 manifests. The [new managed build](https://github.com/goodguyryan/homeserver/actions/runs/51957729849) uses source `b8621f5ac73de78a9c20b0c3d2c57cc0f790056e`. GHCR confirmed `sha256:51a9acff6640cfd744353781210050cb33be542659a551bc3b948a93ef1ad76f`, the source revision, linux/amd64 and UID/GID 1000. The diff replaces the three old pins and adds a retained 1Gi account claim, a network policy and the dedicated provider deployment. Both new managed containers use the same digest as the controller. Ordinary OpenCode is unchanged.
 
@@ -10,7 +41,7 @@ The controller routes only the fixed two-file inspection through a SQLite queue.
 
 The local regression passed TypeScript, formatting, 57 tests, admission and the demo. The image passed 33 tests with networking disabled and three isolated project checks. Three CLI cases run locally only. CI additionally verified cold startup of the pinned Linux OpenCode container and authenticated guard over isolated loopback. Both manifests matched the renderer. The 16 managed and six ordinary objects validated against Kubernetes 1.36.2. These are offline results. No live prompts, account requests or liabilities were created.
 
-This candidate starts paused. Human Git review and rollout verification must precede any login or live use. Read the [provider runbook](deploy/provider.md) for access, controls, preflight, review evidence and rollback. A real ChatGPT login, Flash account inventory, entitlement and reconciliation evidence and explicit bounded approval remain outstanding. The two-file live inspection, hosted project workflow and matched project comparisons have not run.
+The deployment starts paused. Read the [provider runbook](deploy/provider.md) for access, controls, preflight, review evidence and rollback. The two-file live inspection, hosted project workflow and matched project comparisons have not run.
 
 ## PR 23 guard and offline baseline
 
