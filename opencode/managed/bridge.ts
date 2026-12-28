@@ -78,6 +78,21 @@ export class CanaryPrincipals extends Local {
     assert.equal(s.id, w.id);
     await this.status(w);
   }
+  private binding(row: Record<string, unknown>) {
+    return hash(
+      JSON.stringify([
+        this.task,
+        row.approvalScope,
+        row.base,
+        row.model,
+        row.grant_id,
+        row.scope,
+        row.turnKey,
+        ...(row.base === canary().base ? [] : [row.digest]),
+        [],
+      ]),
+    );
+  }
   async followUp(w: Worker, id: string, text: string) {
     await this.verify(w);
     await this.status(w);
@@ -155,19 +170,7 @@ export class CanaryPrincipals extends Local {
         effort: w.effort,
         prompt: hash(text),
         expires: Math.min(Number(a.deadline), Date.now() + 25000),
-        binding: hash(
-          JSON.stringify([
-            this.task,
-            row.approvalScope,
-            row.base,
-            row.model,
-            row.grant_id,
-            row.scope,
-            row.turnKey,
-            ...(row.base === canary().base ? [] : [row.digest]),
-            [],
-          ]),
-        ),
+        binding: this.binding(row),
       };
       db.run(
         "INSERT INTO canary_wire(message,task,ticket,route) VALUES(?,?,?,?)",
@@ -189,21 +192,66 @@ export class CanaryPrincipals extends Local {
   async result(w: Worker, id: string) {
     const db = this.spend.db;
     const row = db.one(
-      "SELECT ticket,prompt FROM canary_wire c JOIN turns t ON t.message=c.message AND c.task=t.task WHERE c.message=? AND c.task=? AND t.worker=? AND c.reply IS NULL",
+      "SELECT ticket,prompt,c.route FROM canary_wire c JOIN turns t ON t.message=c.message AND c.task=t.task WHERE c.message=? AND c.task=? AND t.worker=? AND c.reply IS NULL",
       id,
       this.task,
       w.id,
     );
-    assert(row);
+    assert(row && row.route === this.route);
     const ticket: Ticket = JSON.parse(String(row.ticket));
     const q = { sessionID: w.id };
-    await this.api.experimental.session.wait(q, {
-      signal: AbortSignal.timeout(20000),
-    });
+    const recovered =
+      this.account &&
+      db.one(
+        `SELECT n.wire,n.at FROM native_sends n
+       JOIN provider_queue h ON h.id='history/'||n.message AND h.task=n.task AND h.session=? AND h.op='history' AND h.state='sending'
+       JOIN turns x ON x.message=n.message AND x.task=n.task AND x.key='plan'
+       WHERE n.message=? AND n.task=? AND n.account=?`,
+        w.id,
+        id,
+        this.task,
+        this.account,
+      );
+    if (recovered) {
+      assert(
+        w.role === "astra" &&
+          ticket.id === id &&
+          ticket.session === w.id &&
+          ticket.role === w.role &&
+          ticket.effort === w.effort,
+      );
+      assert(
+        ticket.prompt === hash(String(row.prompt)) &&
+          Number(recovered.at) < ticket.expires,
+      );
+      assert(
+        db.one(
+          "SELECT 1 FROM plan_recovery WHERE task=? AND message=?",
+          this.task,
+          id,
+        ),
+      );
+      await this.verify(w);
+      const current = managedTurn(this.spend, w, id, String(row.prompt));
+      assert(
+        current.task === this.task && ticket.binding === this.binding(current),
+      );
+    } else
+      await this.api.experimental.session.wait(q, {
+        signal: AbortSignal.timeout(20000),
+      });
     await this.status(w);
     const history = await this.api.session.context(q);
     const start = history.findIndex((m) => m.type === "user" && m.id === id);
     assert(start >= 0);
+    if (recovered) {
+      const user = history[start];
+      assert(
+        user.type === "user" &&
+          user.text === row.prompt &&
+          history.filter((m) => m.type === "user").length === 1,
+      );
+    }
     const turn = history.slice(start + 1).filter((m) => m.type !== "idle");
     const msg = turn[0];
     if (
@@ -243,18 +291,31 @@ export class CanaryPrincipals extends Local {
       assert(msg.credentialID && hash(msg.credentialID) === this.account);
     const output = msg.content.filter((c) => c.type === "text");
     assert(output.length === 1 && Buffer.byteLength(output[0].text) <= 16384);
-    const receipt = JSON.parse(
-      String(
-        await this.api
-          .rpc(guardRPC)
-          .receipt(JSON.stringify({ session: w.id, id }), {
-            location: this.site.managed,
-            signal: AbortSignal.timeout(5000),
-          }),
-      ),
-    );
-    assert.deepEqual(receipt.ticket, ticket);
-    assert(receipt.route === this.route && /^[a-f0-9]{64}$/.test(receipt.wire));
+    // A historical answer uses the original durable release plus matching
+    // authenticated session history. Never mint or replay an expired ticket.
+    let wire: string;
+    if (recovered) wire = String(recovered.wire);
+    else {
+      const receipt = JSON.parse(
+        String(
+          await this.api
+            .rpc(guardRPC)
+            .receipt(JSON.stringify({ session: w.id, id }), {
+              location: this.site.managed,
+              signal: AbortSignal.timeout(5000),
+            })
+            .catch(() => {
+              throw new RouteFailure(
+                "ChatGPT " + w.role + " response guard rejected receipt",
+              );
+            }),
+        ),
+      );
+      assert.deepEqual(receipt.ticket, ticket);
+      assert(receipt.route === this.route);
+      wire = receipt.wire;
+    }
+    assert(/^[a-f0-9]{64}$/.test(wire));
     if (this.account) {
       const providerID = msg.native?.responseId;
       assert(
@@ -279,27 +340,27 @@ export class CanaryPrincipals extends Local {
           providerID,
           JSON.stringify(msg.tokens),
           id,
-          receipt.wire,
+          wire,
           this.account,
         ).changes,
       );
     }
     db.tx(() => {
       managedTurn(this.spend, w, id, String(row.prompt));
-      assert(ticket.expires > Date.now());
+      assert(recovered || ticket.expires > Date.now());
       if (this.account)
         assert(
           db.one(
             "SELECT 1 FROM native_sends WHERE message=? AND wire=? AND account=?",
             id,
-            receipt.wire,
+            wire,
             this.account,
           ),
         );
       assert(
         db.run(
           "UPDATE canary_wire SET wire=?,reply=?,tokens=? WHERE message=? AND reply IS NULL",
-          receipt.wire,
+          wire,
           msg.id,
           JSON.stringify(msg.tokens ?? null),
           id,

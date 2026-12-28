@@ -51,7 +51,8 @@ export class Desk {
     this.spend = new Spend(fleet.db);
     catalog(fleet.db);
     fleet.db.db.exec(
-      `CREATE TABLE IF NOT EXISTS development_errors(id TEXT PRIMARY KEY,error TEXT NOT NULL);
+      `CREATE TABLE IF NOT EXISTS plan_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS development_errors(id TEXT PRIMARY KEY,error TEXT NOT NULL);
        CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
        CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
     );
@@ -157,6 +158,8 @@ export class Desk {
           return {
             id,
             state: j.state,
+            recoverable:
+              projectReady && j.state === "blocked" && !!this.blockedPlan(id),
             error: db.one("SELECT error FROM development_errors WHERE id=?", id)
               ?.error,
             request: JSON.parse(String(j.request)),
@@ -243,6 +246,80 @@ export class Desk {
       Date.now(),
     );
   }
+  private beginOwnerRun() {
+    const db = this.fleet.db;
+    assert(this.fleet.ready && !this.fleet.fault);
+    assert(
+      !db.one("SELECT 1 FROM development WHERE state IN ('queued','running')"),
+    );
+
+    const now = Date.now();
+    assert(
+      db.run(
+        "UPDATE inference_policy SET state='owner',zone='Asia/Singapore',funding=NULL WHERE state IN ('paused','owner')",
+      ).changes,
+    );
+    db.run("UPDATE switch SET enabled=1");
+    return now;
+  }
+  private blockedPlan(id: string) {
+    const db = this.fleet.db;
+    if (!db.one("SELECT 1 FROM sqlite_master WHERE name='native_sends'"))
+      return;
+    return db.one(
+      `SELECT d.request,d.scope,a.policy,x.message,e.error,f.finished
+      FROM development d JOIN development_end f ON f.id=d.id
+      JOIN allowances a ON a.id=d.id JOIN tasks t ON t.task=d.id
+      JOIN turns x ON x.task=d.id JOIN workers w ON w.id=x.worker AND w.task=d.id
+      JOIN native_sends n ON n.message=x.message AND n.task=d.id
+      JOIN provider_approval p ON p.task=d.id AND p.account=n.account
+      JOIN provider_queue q ON q.id=x.message AND q.task=d.id AND q.session=w.id
+      LEFT JOIN development_errors e ON e.id=d.id
+      WHERE d.id=? AND d.state='blocked' AND t.state='blocked' AND t.digest IS NULL
+      AND a.cancelled=1 AND json_extract(a.policy,'$.approval')='owner/run/'||d.id
+      AND x.key='plan' AND x.state='uncertain' AND x.reply IS NULL
+      AND w.role='astra' AND w.slot='astra' AND w.state='ready'
+      AND q.state='blocked' AND q.op='turn'
+      AND NOT EXISTS (SELECT 1 FROM turns WHERE task=d.id AND key!='plan')
+      AND NOT EXISTS (SELECT 1 FROM liability WHERE run=d.id)
+      AND NOT EXISTS (SELECT 1 FROM native_usage WHERE message=x.message)
+      AND NOT EXISTS (SELECT 1 FROM plan_recovery WHERE task=d.id)`,
+      id,
+    );
+  }
+  // Explicit, one-time owner recovery only. Keep the original send and grant
+  // history. No new planning turn, worker slot, attempt or call budget.
+  recoverPlan(id: string) {
+    const db = this.fleet.db;
+    return db.tx(() => {
+      const old = this.blockedPlan(id);
+      assert(old && this.projectRunner);
+      const r: Request = JSON.parse(String(old.request)),
+        { a, key } = this.match(r);
+      assert(!a.profile.mode && r.id === id && key === old.scope);
+      const now = this.beginOwnerRun();
+      db.run(
+        "INSERT INTO plan_recovery VALUES(?,?,?,?,?,?)",
+        id,
+        old.message,
+        now,
+        old.policy,
+        old.error,
+        old.finished,
+      );
+      db.run(
+        "UPDATE allowances SET cancelled=0,policy=json_set(policy,'$.start',?,'$.end',?) WHERE id=?",
+        now,
+        now + 30 * 60000,
+        id,
+      );
+      db.run("DELETE FROM development_errors WHERE id=?", id);
+      db.run("DELETE FROM development_end WHERE id=?", id);
+      db.run("UPDATE tasks SET state='open' WHERE task=?", id);
+      db.run("UPDATE development SET state='queued' WHERE id=?", id);
+      return id;
+    });
+  }
   // Only an authenticated Run live POST reaches this transaction. A saved draft
   // has no authority. Retransmission by client ID or exact scope is read-only.
   runLive(r: Request) {
@@ -260,20 +337,9 @@ export class Desk {
         assert(prior.scope === key);
         return String(prior.id);
       }
-      assert(this.fleet.ready && !this.fleet.fault);
-      assert(
-        !db.one(
-          "SELECT 1 FROM development WHERE state IN ('queued','running')",
-        ),
-      );
       assert(!db.one("SELECT 1 FROM tasks WHERE task=?", r.id));
       assert(!db.one("SELECT 1 FROM jobs WHERE id=?", r.id));
-      const now = Date.now();
-      assert(
-        db.run(
-          "UPDATE inference_policy SET state='owner',zone='Asia/Singapore',funding=NULL WHERE state IN ('paused','owner')",
-        ).changes,
-      );
+      const now = this.beginOwnerRun();
       db.run(
         "INSERT OR IGNORE INTO project_drafts VALUES(?,?,?)",
         key,
@@ -299,7 +365,6 @@ export class Desk {
         JSON.stringify(r),
         now,
       );
-      db.run("UPDATE switch SET enabled=1");
       return r.id;
     });
   }
