@@ -143,7 +143,7 @@ test("Flash sends once through the gate, retains holds after refusal, records us
     fen: 426,
     approval: "offline",
   });
-  await assert.rejects(sender.turn(req, "test"), /refused/);
+  await assert.rejects(sender.turn(req, "test"), /Flash completion HTTP 403/);
   await assert.rejects(sender.turn(req, "test"));
   await sender.turn({ ...req, id: "two" }, "test");
   assert.equal(calls, 2);
