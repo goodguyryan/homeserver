@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { grant, type Store } from "./control.js";
 import type { Worker } from "./runner.js";
 import { draft } from "./profiles.js";
+import { checkedResolution, resolutionRequest } from "./resolution.js";
 import { hash } from "./project.js";
 import { digest } from "./candidate.js";
 import type { SQLOutputValue } from "node:sqlite";
@@ -41,6 +42,27 @@ export function projectTurn(
   const n = Number(active?.number);
   const identity = { task, attempt: active?.id, revision: row.digest };
   const format = packet.format;
+  const findings = () => {
+    const brief = done("findings"),
+      plan = done("plan");
+    if (
+      db.one(
+        "SELECT 1 FROM turns WHERE task=? AND key='resolution' AND state='done' AND worker=(SELECT id FROM workers WHERE task=? AND slot='astra')",
+        task,
+        task,
+      )
+    ) {
+      const request = resolutionRequest(task, base, goal, plan, brief);
+      return {
+        ...brief,
+        resolution: checkedResolution(done("resolution"), request.reference),
+      };
+    }
+    assert.deepEqual(done("decision/resolve"), {
+      approve: { task, base, key: "resolve", proposal: { goal, plan, brief } },
+    });
+    return brief;
+  };
   if (w.role === "astra") {
     if (key === "plan") {
       assert(!row.digest && typeof format === "string");
@@ -59,6 +81,13 @@ export function projectTurn(
         payload: { task, base, key: name, proposal },
       });
     };
+    if (key === "resolution") {
+      assert(!active && !row.digest);
+      return assert.deepEqual(
+        packet,
+        resolutionRequest(task, base, goal, done("plan"), done("findings")),
+      );
+    }
     if (key === "decision/resolve")
       return decision("resolve", {
         goal,
@@ -79,7 +108,8 @@ export function projectTurn(
         );
       }
       if (/^developer-[123]$/.test(slot)) {
-        assert(!active && done("decision/resolve"));
+        assert(!active);
+        findings();
         return give(grant("developer", JSON.stringify(paths)));
       }
       assert(
@@ -173,7 +203,7 @@ export function projectTurn(
       action: "implement",
       goal,
       criteria,
-      feedback: done(n === 1 ? "findings" : "brief/" + (n - 1)),
+      feedback: n === 1 ? findings() : done("brief/" + (n - 1)),
       files: read.files,
       binding: read.identity,
       format,

@@ -4,7 +4,7 @@ set -eu
 ctx=$1
 cluster=$2
 node=$3
-image=ghcr.io/goodguyryan/homeserver-opencode@sha256:f6d406dbfb95dd9a2f9e28ddc3ca32b4d32b71853323386a1b77a7be6b35ed1e
+image=ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea
 k() { kubectl --context "$ctx" --namespace opencode --request-timeout=10s "$@"; }
 case "$ctx:$node" in
   kubernetes-admin@kubernetes:k8-worker[12])

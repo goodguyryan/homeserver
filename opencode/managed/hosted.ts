@@ -202,9 +202,17 @@ export function serve(host: Hosted, password: string, origin: string) {
           url.startsWith("/development/") ? 16384 : 4096,
         );
         const f = host.fleet;
-        if (url === "/development/recover-plan") {
+        if (
+          url === "/development/recover-plan" ||
+          url === "/development/continue"
+        ) {
           assert.deepEqual(Object.keys(data), ["id"]);
-          result = { id: host.desk.recoverPlan(data.id) };
+          result = {
+            id: host.desk.recover(
+              data.id,
+              url.endsWith("/continue") ? "review" : "plan",
+            ),
+          };
         } else if (url === "/development/run")
           result = { id: host.desk.runLive(data) };
         else if (url === "/development/submit")

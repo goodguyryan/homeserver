@@ -106,3 +106,100 @@ test("authenticated page rejects ordinary chat, cross-origin requests and disabl
   assert.equal(app.status().jobs.length, 1);
   assert.equal(f.ledger.exposure(), 0);
 });
+
+import { runInNewContext } from "node:vm";
+import { readFileSync } from "node:fs";
+import { checkedResolution } from "./resolution.js";
+
+test("resolution requires an explicit Astra decision bound to the disagreement", () => {
+  const ref = "a".repeat(64),
+    good = {
+      reference: ref,
+      decision: "proceed",
+      resolution: "Retain the agreed scope",
+    };
+  assert.equal(checkedResolution(good, ref), good.resolution);
+  for (const v of [
+    {},
+    { ...good, decision: "stop" },
+    { ...good, reference: "b".repeat(64) },
+    { ...good, resolution: " " },
+    { ...good, approve: true },
+  ]) {
+    assert.throws(() => checkedResolution(v, ref));
+  }
+});
+
+test("switching registered revisions isolates unsent goals, including after a refresh", async () => {
+  class Element {
+    value = "";
+    selectedIndex = 0;
+    length = 0;
+    disabled = false;
+    onchange = () => {};
+    onclick = () => {};
+    focus() {}
+    setAttribute() {}
+    append() {
+      this.length++;
+    }
+    replaceChildren() {
+      this.length = 0;
+    }
+  }
+  const fields = new Map<string, Element>();
+  const field = (id: string) => {
+    if (!fields.has(id)) fields.set(id, new Element());
+    return fields.get(id)!;
+  };
+  let refresh!: () => Promise<void>;
+  let writes = 0;
+  const status = {
+    live: { available: true },
+    budget: { held: 0, actual: 0 },
+    profiles: ["port-loader", "labels"].map((repo, n) => ({
+      repo,
+      base: String(n),
+      paths: ["example.mjs"],
+      test: "test.mjs",
+      mode: "development",
+    })),
+    drafts: [],
+    jobs: [],
+  };
+  runInNewContext(
+    readFileSync(new URL("../ui/app.js", import.meta.url), "utf8"),
+    {
+      document: {
+        querySelector: field,
+        createElement: () => new Element(),
+        createDocumentFragment: () => new Element(),
+      },
+      fetch: async (_path: string, init?: { method: string }) => {
+        if (init?.method === "POST") writes++;
+        return { ok: true, json: async () => structuredClone(status) };
+      },
+      setInterval(fn: typeof refresh, delay: number) {
+        if (delay === 3000) refresh = fn;
+      },
+    },
+  );
+  await refresh();
+  field("#reasoning").value = "high";
+  field("#example").onclick();
+  const change = (n: number) => {
+    field("#profile").selectedIndex = n;
+    field("#profile").onchange();
+  };
+  change(1);
+  assert.equal(field("#objective").value, "");
+  assert.equal(field("#criteria").value, "");
+  assert(field("#submitLive").disabled);
+  field("#objective").value = "Remove duplicate labels";
+  change(0);
+  assert.match(field("#objective").value, /port validation/);
+  change(1);
+  await refresh();
+  assert.equal(field("#objective").value, "Remove duplicate labels");
+  assert.equal(writes, 0);
+});

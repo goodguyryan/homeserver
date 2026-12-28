@@ -334,17 +334,21 @@ for (const variant of [
   "multi",
   "hosted",
   "recovery",
+  "review",
 ] as const) {
   const recovery = variant === "recovery",
-    http = variant === "hosted" || recovery;
+    review = variant === "review",
+    http = variant === "hosted" || recovery || review;
   const scenario: Case = http ? "bug" : variant;
   test(
-    recovery
-      ? "hosted recovery reads the original Astra plan once without resending"
-      : http
-        ? "hosted project submission, correction, reload and verified patch"
-        : "offline managed project, correction, replay and reconnect: " +
-          scenario,
+    review
+      ? "hosted review resolves conflicting findings and resumes a single-hash tester report without repeated sends"
+      : recovery
+        ? "hosted recovery reads the original Astra plan once without resending"
+        : http
+          ? "hosted project submission, correction, reload and verified patch"
+          : "offline managed project, correction, replay and reconnect: " +
+            scenario,
     async (t) => {
       const observations: Observation[] = http ? [] : matched;
       const { api, fleet, root } = await setup();
@@ -365,6 +369,10 @@ for (const variant of [
       };
       const turns = new Map<string, string>(),
         marker = "private-report-" + randomUUID();
+      if (review)
+        fleet.db.db.exec(
+          "CREATE TRIGGER legacy_shape BEFORE INSERT ON verdicts BEGIN SELECT RAISE(ABORT,'legacy evidence field'); END;",
+        );
       let planSends = 0,
         lost: string | undefined,
         resumed = false;
@@ -390,13 +398,25 @@ for (const variant of [
               id: randomUUID(),
               text: JSON.stringify({
                 summary: "Check boundaries",
-                disagreement: "none",
+                disagreement:
+                  review && sol === 1 ? "Conflicting scope" : "none",
                 citations: p.refs,
               }),
             };
           }
           assert.equal(w.role, "astra");
           assert.equal(w.effort, req.effort);
+          if (p.action === "resolve") {
+            assert(review);
+            return {
+              id: randomUUID(),
+              text: JSON.stringify({
+                reference: p.reference,
+                decision: "proceed",
+                resolution: "Use the scoped criteria",
+              }),
+            };
+          }
           if (recovery && p.action === "plan") {
             if (!lost) {
               lost = id;
@@ -442,13 +462,13 @@ for (const variant of [
         if (p.action === "implement")
           return reply({
             binding: p.binding,
-            files: solution(profile.files, scenario, !attempts++),
+            files: solution(profile.files, scenario, !attempts++ && !review),
           });
         assert.equal(p.action, "assess");
         const pass = p.check ? p.check.passed : true;
         return reply({
           ...p.identity,
-          evidence: p.evidence,
+          evidence: review ? p.evidence[0] : p.evidence,
           outcome: pass ? "pass" : "fail",
           issues: pass ? [] : ["invalid zero"],
           next: "Review",
@@ -631,6 +651,22 @@ for (const variant of [
         await service.next();
         await wait(12);
         const job = desk.status().jobs[0];
+        if (review && job.state === "blocked" && !resumed) {
+          if (job.workers.some((w) => w.gb && w.phase !== "released")) continue;
+          assert(post);
+          assert.equal(job.continuation, "report", JSON.stringify(job));
+          assert.equal(job.money.calls, 4);
+          assert.equal(await service.next(), false);
+          fleet.db.db.exec("DROP TRIGGER legacy_shape");
+          assert.equal(
+            (await post("continue", { id: req.id, calls: 90 })).status,
+            409,
+          );
+          assert.equal((await post("continue", { id: req.id })).status, 200);
+          assert.equal((await post("continue", { id: req.id })).status, 409);
+          resumed = true;
+          continue;
+        }
         if (recovery && job.state === "blocked" && !resumed) {
           assert(post);
           assert(job.recoverable, JSON.stringify(job));
@@ -708,7 +744,13 @@ for (const variant of [
       }
       assert.equal(separate.all("SELECT 1 FROM flash_inventory").length, 1);
       assert.equal(separate.all("SELECT 1 FROM provider_approval").length, 1);
-      assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);
+      if (review) {
+        assert(resumed && planSends === 1);
+        assert.equal(j.result.resolution, "Use the scoped criteria");
+        assert.equal(j.money.calls, 5);
+        assert.equal(j.checks.length, 1);
+      }
+      assert.equal(j.attempts.length, scenario === "bug" && !review ? 2 : 1);
       assert.equal(j.result.verification.revision, j.result.revision);
       const checked = [...api.seen.values()].find(
         ({ a }) => a.binding.role === "tester",
@@ -751,7 +793,7 @@ for (const variant of [
         );
       assert.equal(await service.next(), false);
       assert.equal(j.money.held, 213 * (2 + 3 * attempts));
-      if (scenario === "bug") assert.equal(j.checks[0].passed, 0);
+      if (scenario === "bug" && !review) assert.equal(j.checks[0].passed, 0);
       assert.equal(j.workers.filter((w) => w.role === "developer").length, 1);
       assert.equal(j.workers.filter((w) => w.role === "flash").length, 2);
       assert.equal(

@@ -132,6 +132,19 @@ function selectTab(live) {
 }
 el("#liveTab").onclick = () => selectTab(true);
 el("#fixtureTab").onclick = () => selectTab(false);
+// Keep unsaved text scoped to a single project revision in this tab.
+const edits = new Map();
+let editing;
+function selectRevision() {
+  const p = profiles[el("#profile").selectedIndex];
+  if (!p) return;
+  const key = JSON.stringify([p.repo, p.base]);
+  if (key === editing) return;
+  if (editing)
+    edits.set(editing, [el("#objective").value, el("#criteria").value]);
+  editing = key;
+  [el("#objective").value, el("#criteria").value] = edits.get(key) ?? ["", ""];
+}
 function selected() {
   const profile = profiles[el("#profile").selectedIndex];
   el("#example").hidden = profile?.repo !== "port-loader";
@@ -160,7 +173,10 @@ function selected() {
   el("#submitLive").disabled = !connected || !!incomplete;
   return profile;
 }
-el("#profile").onchange = selected;
+el("#profile").onchange = () => {
+  selectRevision();
+  selected();
+};
 el("#reasoning").onchange = selected;
 el("#example").onclick = () => {
   el("#objective").value =
@@ -181,7 +197,17 @@ async function development(path, data) {
       : result.draft
         ? "Draft saved on this server. No model was called."
         : "Control updated";
-    if (result.id) el("#request").reset();
+    if (result.id && path === "run") {
+      const key = JSON.stringify([data.repo, data.base]);
+      if (
+        key === editing &&
+        el("#objective").value === data.objective &&
+        el("#criteria").value === data.criteria
+      ) {
+        edits.delete(key);
+        el("#objective").value = el("#criteria").value = "";
+      }
+    }
   } catch {
     el("#message").textContent =
       "Request unconfirmed. Check recent tasks and connection status before retrying.";
@@ -228,6 +254,7 @@ function showDrafts(drafts) {
         (p) => p.repo === r.repo && p.base === r.base,
       );
       selected();
+      selectRevision();
       el("#reasoning").value = r.effort;
       el("#objective").value = r.objective;
       el("#criteria").value = r.criteria;
@@ -310,7 +337,7 @@ async function refreshLive() {
       !el("#profile").length
     ) {
       const menu = el("#profile");
-      const previous = profiles[menu.selectedIndex];
+      const priorKey = editing;
       profiles = s.profiles;
       menu.replaceChildren();
       if (!profiles.length)
@@ -318,14 +345,18 @@ async function refreshLive() {
       for (const p of profiles) add(menu, "option", p.repo + " @ " + p.base);
       if (profiles.length > 1) {
         const prior = profiles.findIndex(
-          (p) => p.repo === previous?.repo && p.base === previous.base,
+          (p) => JSON.stringify([p.repo, p.base]) === priorKey,
         );
         menu.selectedIndex =
           prior >= 0
             ? prior
-            : profiles.findIndex((p) => p.repo === "port-loader");
+            : Math.max(
+                0,
+                profiles.findIndex((p) => p.repo === "port-loader"),
+              );
       }
     }
+    selectRevision();
     showDrafts(s.drafts || []);
     const rows = document.createDocumentFragment();
     for (const j of s.jobs) {
@@ -342,6 +373,23 @@ async function refreshLive() {
           j.request.effort,
       );
       if (j.error) add(row, "p", j.error);
+      if (j.continuation) {
+        const label =
+          j.continuation === "resolution"
+            ? "Ask Astra to resolve disagreement"
+            : "Continue from verified test evidence";
+        add(row, "button", label).onclick = () => {
+          if (
+            confirm(
+              label +
+                " and continue this task with ChatGPT and paid Flash within the existing call limits?",
+            )
+          )
+            development("continue", { id: j.id });
+        };
+      }
+      if (j.result?.resolution)
+        add(row, "p", "Astra resolution · " + j.result.resolution);
       if (j.recoverable) {
         add(row, "button", "Resume live from Astra’s saved plan").onclick =
           () => {

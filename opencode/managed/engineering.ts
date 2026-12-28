@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Control, grant } from "./control.js";
 import { begin, integrate, record, gates } from "./gates.js";
+import { checkedResolution, resolutionRequest } from "./resolution.js";
 import { hash } from "./project.js";
 import {
   digest,
@@ -158,7 +159,23 @@ export async function develop(
     inspections,
     inspections.map((x) => hash(JSON.stringify(x))),
   );
-  await c.decision("resolve", { goal, plan, brief });
+  let initialFeedback = brief;
+  const priorDecision = c.store.one(
+    "SELECT result FROM turns WHERE task=? AND key='decision/resolve' AND state='done'",
+    c.task,
+  );
+  if (
+    !readOnly &&
+    brief.disagreement !== "none" &&
+    (!priorDecision || !JSON.parse(String(priorDecision.result)).approve)
+  ) {
+    const request = resolutionRequest(c.task, base, goal, plan, brief);
+    const answer = await ask("astra", "resolution", request);
+    initialFeedback = {
+      ...brief,
+      resolution: checkedResolution(answer, request.reference),
+    };
+  } else await c.decision("resolve", { goal, plan, brief });
   if (readOnly) {
     c.store.tx(() => {
       c.open();
@@ -167,7 +184,7 @@ export async function develop(
     });
     return { brief, files: paths };
   }
-  let feedback = brief,
+  let feedback = initialFeedback,
     previous = original;
   assert(Number.isSafeInteger(limit) && limit >= 1 && limit <= 9);
   for (let number = 1; number <= limit; number++) {
@@ -225,13 +242,23 @@ export async function develop(
     assert(
       typeof check.passed === "boolean" && /^[a-f0-9]{64}$/.test(check.logHash),
     );
-    c.store.run(
-      "INSERT INTO runs VALUES(?,?,?,?)",
+    // A replay must use the exact stored check, including its log digest.
+    const priorCheck = c.store.one(
+      "SELECT digest,outcome FROM runs WHERE task=? AND attempt=?",
       c.task,
       attempt,
-      revision,
-      JSON.stringify(check),
     );
+    if (priorCheck) {
+      assert.equal(priorCheck.digest, revision);
+      assert.equal(priorCheck.outcome, JSON.stringify(check));
+    } else
+      c.store.run(
+        "INSERT INTO runs VALUES(?,?,?,?)",
+        c.task,
+        attempt,
+        revision,
+        JSON.stringify(check),
+      );
     const assess = async (
       role: "tester" | "reviewer",
       worker: string,
@@ -259,7 +286,15 @@ export async function develop(
       ]);
       if (role === "tester" && !check.passed)
         assert(verdict.outcome === "fail");
-      record(c, role, verdict, evidence, attempt, worker);
+      // Some providers encode a single reference as a string. Preserve
+      // the original report for Sol and check the normalized list at the gate.
+      const checked =
+        typeof verdict.evidence === "string" &&
+        evidence.length === 1 &&
+        /^[0-9a-f]{64}$/.test(verdict.evidence)
+          ? { ...verdict, evidence: [verdict.evidence] }
+          : verdict;
+      record(c, role, checked, evidence, attempt, worker);
       await finish(worker);
       return verdict;
     };
@@ -323,6 +358,9 @@ export async function develop(
         patch,
         draft,
         brief: feedback,
+        ...(initialFeedback.resolution
+          ? { resolution: initialFeedback.resolution }
+          : {}),
         verification: { passed: true, revision, logHash: rerun.logHash },
       };
     }

@@ -53,6 +53,7 @@ export class Desk {
     catalog(fleet.db);
     fleet.db.db.exec(
       `CREATE TABLE IF NOT EXISTS plan_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS review_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
        CREATE TABLE IF NOT EXISTS development_errors(id TEXT PRIMARY KEY,error TEXT NOT NULL);
        CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
        CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
@@ -161,6 +162,10 @@ export class Desk {
             state: j.state,
             recoverable:
               projectReady && j.state === "blocked" && !!this.blockedPlan(id),
+            continuation:
+              projectReady && j.state === "blocked"
+                ? this.blockedReview(id)?.stage
+                : undefined,
             error: db.one("SELECT error FROM development_errors WHERE id=?", id)
               ?.error,
             request: JSON.parse(String(j.request)),
@@ -288,19 +293,92 @@ export class Desk {
       id,
     );
   }
+  // Old versions could block before review on a correctly bound scalar
+  // hash, or ask for a yes/no approval of an unresolved disagreement.
+  // Never reopen an ambiguous send, a rejected grant or a failed test.
+  private blockedReview(id: string) {
+    const db = this.fleet.db;
+    if (
+      !this.projectRunner ||
+      !db.one("SELECT 1 FROM sqlite_master WHERE name='native_usage'")
+    )
+      return;
+    const row = db.one(
+      `SELECT d.request,d.scope,a.policy,x.message,x.key,x.result,x.prompt,e.error,f.finished,
+      t.digest,r.attempt,r.outcome,b.result AS brief
+      FROM development d JOIN development_end f ON f.id=d.id
+      JOIN allowances a ON a.id=d.id JOIN tasks t ON t.task=d.id
+      JOIN provider_approval p ON p.task=d.id
+      JOIN turns x ON x.task=d.id AND x.rowid=(SELECT max(rowid) FROM turns WHERE task=d.id)
+      JOIN workers w ON w.id=x.worker AND w.task=d.id
+      JOIN provider_queue q ON q.id=x.message AND q.task=d.id AND q.session=x.worker
+      JOIN turns b ON b.task=d.id AND b.key='findings' AND b.state='done'
+      LEFT JOIN development_errors e ON e.id=d.id
+      LEFT JOIN attempts h ON h.task=d.id AND h.number=1 AND h.state='active'
+      LEFT JOIN runs r ON r.task=d.id AND r.attempt=h.id AND r.digest=t.digest
+      WHERE d.id=? AND t.state='blocked' AND d.state='blocked' AND a.cancelled=1
+      AND json_extract(a.policy,'$.approval')='owner/run/'||d.id
+      AND x.state='done' AND q.state='done' AND q.reply=x.reply AND q.result=x.result
+      AND NOT EXISTS (SELECT 1 FROM review_recovery WHERE task=d.id)
+      AND NOT EXISTS (SELECT 1 FROM leases WHERE task=d.id AND released IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM turns WHERE task=d.id AND state!='done')
+      AND NOT EXISTS (SELECT 1 FROM attempts WHERE task=d.id AND number>1)
+      AND ((x.key='decision/resolve' AND w.slot='astra' AND t.digest IS NULL
+         AND NOT EXISTS(SELECT 1 FROM attempts WHERE task=d.id)
+         AND EXISTS(SELECT 1 FROM native_usage WHERE message=x.message))
+        OR (x.key IN ('tester/report/1','reviewer/report/1') AND w.slot=w.role||'-1'
+         AND x.key=w.role||'/report/1' AND r.outcome IS NOT NULL
+         AND EXISTS(SELECT 1 FROM liability WHERE run=d.id AND id=x.message AND json_extract(usage,'$.providerID')=x.reply)))`,
+      id,
+    );
+    if (!row) return;
+    try {
+      const v = JSON.parse(String(row.result));
+      if (row.key === "decision/resolve") {
+        const brief = JSON.parse(String(row.brief));
+        if (
+          brief.disagreement &&
+          brief.disagreement !== "none" &&
+          JSON.stringify(v) === "{}"
+        )
+          return Object.assign(row, { stage: "resolution" });
+        return;
+      }
+      const check = JSON.parse(String(row.outcome)),
+        prompt = JSON.parse(String(row.prompt).slice(3));
+      if (
+        check.passed === true &&
+        v.outcome === "pass" &&
+        v.task === id &&
+        v.attempt === row.attempt &&
+        v.revision === row.digest &&
+        typeof v.evidence === "string" &&
+        /^[a-f0-9]{64}$/.test(v.evidence) &&
+        Array.isArray(prompt.evidence) &&
+        prompt.evidence.length === 1 &&
+        prompt.evidence[0] === v.evidence
+      )
+        return Object.assign(row, { stage: "report" });
+    } catch {
+      return;
+    }
+  }
   // Explicit, one-time owner recovery only. Keep the original send and grant
   // history. No new planning turn, worker slot, attempt or call budget.
-  recoverPlan(id: string) {
+  recover(id: string, kind: "plan" | "review") {
     const db = this.fleet.db;
     return db.tx(() => {
-      const old = this.blockedPlan(id);
+      const old =
+        kind === "plan" ? this.blockedPlan(id) : this.blockedReview(id);
       assert(old && this.projectRunner);
       const r: Request = JSON.parse(String(old.request)),
         { a, key } = this.match(r);
       assert(!a.profile.mode && r.id === id && key === old.scope);
       const now = this.beginOwnerRun();
       db.run(
-        "INSERT INTO plan_recovery VALUES(?,?,?,?,?,?)",
+        kind === "plan"
+          ? "INSERT INTO plan_recovery VALUES(?,?,?,?,?,?)"
+          : "INSERT INTO review_recovery VALUES(?,?,?,?,?,?)",
         id,
         old.message,
         now,
@@ -478,16 +556,23 @@ export class Desk {
     this.run(r, a)
       .catch(() => {
         const last = db.one(
-          "SELECT key FROM turns WHERE task=? ORDER BY rowid DESC LIMIT 1",
+          "SELECT key,result FROM turns WHERE task=? ORDER BY rowid DESC LIMIT 1",
           r.id,
         );
         if (last && /^[a-z0-9_/-]{1,100}$/.test(String(last.key)))
           db.run(
             "INSERT OR IGNORE INTO development_errors VALUES(?,?)",
             r.id,
-            "Stopped at " +
-              last.key +
-              ". Check the provider evidence and worker status.",
+            last.key === "resolution"
+              ? "Astra did not provide a verified resolution. Check the disagreement before proceeding."
+              : String(last.key).startsWith("decision/") &&
+                  String(last.result).replace(/\s/g, "") === "{}"
+                ? "Astra declined " +
+                  String(last.key).slice(9) +
+                  ". Review the goal and project scope."
+                : "Stopped at " +
+                  last.key +
+                  ". Check the provider evidence and worker status.",
           );
         this.close(r.id, "blocked");
       })
