@@ -115,6 +115,20 @@ export function relay(spend: Spend, task: string, pods: Runner): Runner {
     });
   }
   async function receive(w: Worker, id: string): Promise<Answer> {
+    if (
+      w.role === "astra" &&
+      db.one("SELECT 1 FROM plan_recovery WHERE task=? AND message=?", task, id)
+    ) {
+      // A separate read-only operation leaves the original blocked send intact.
+      id = "history/" + id;
+      db.run(
+        "INSERT OR IGNORE INTO provider_queue VALUES(?,?,?,'history','queued',NULL,NULL,?)",
+        id,
+        task,
+        w.id,
+        Date.now(),
+      );
+    }
     for (;;) {
       const row = db.one(
         "SELECT * FROM provider_queue WHERE id=? AND task=? AND session=?",
@@ -222,6 +236,15 @@ export class Sender {
         assert(id === "start/" + w.id);
         await (await this.principals(task)).start(w);
         answer = { id: w.id, text: "ready" };
+      } else if (item.op === "history") {
+        const row = db.one(
+          "SELECT message FROM plan_recovery WHERE task=?",
+          task,
+        );
+        assert(row && w.role === "astra" && id === "history/" + row.message);
+        answer = await (
+          await this.principals(task)
+        ).result(w, String(row.message));
       } else {
         assert(item.op === "turn");
         const turn = db.one(

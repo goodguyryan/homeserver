@@ -328,13 +328,22 @@ function solution(files: Tree, scenario: Case, defect: boolean) {
 }
 // The worker filter denies even loopback. Run the authenticated client separately
 // and exercise all three projects via the same Desk and queue without sockets.
-for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
-  const http = variant === "hosted";
+for (const variant of [
+  "bug",
+  "trivial",
+  "multi",
+  "hosted",
+  "recovery",
+] as const) {
+  const recovery = variant === "recovery",
+    http = variant === "hosted" || recovery;
   const scenario: Case = http ? "bug" : variant;
   test(
-    http
-      ? "hosted project submission, correction, reload and verified patch"
-      : "offline managed project, correction, replay and reconnect: " +
+    recovery
+      ? "hosted recovery reads the original Astra plan once without resending"
+      : http
+        ? "hosted project submission, correction, reload and verified patch"
+        : "offline managed project, correction, replay and reconnect: " +
           scenario,
     async (t) => {
       const observations: Observation[] = http ? [] : matched;
@@ -356,6 +365,9 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       };
       const turns = new Map<string, string>(),
         marker = "private-report-" + randomUUID();
+      let planSends = 0,
+        lost: string | undefined,
+        resumed = false;
       let sol = 0,
         attempts = 0;
       const sessions: Runner = {
@@ -364,7 +376,10 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
         cancel: async () => {},
         cleanup: async () => {},
         followUp: async (w, id, text) => {
-          if (w.role === "astra") assert(!text.includes(marker));
+          if (w.role === "astra") {
+            assert(!text.includes(marker));
+            if (JSON.parse(text.slice(3)).action === "plan") planSends++;
+          }
           turns.set(id, text);
         },
         result: async (w, id) => {
@@ -382,6 +397,22 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
           }
           assert.equal(w.role, "astra");
           assert.equal(w.effort, req.effort);
+          if (recovery && p.action === "plan") {
+            if (!lost) {
+              lost = id;
+              separate.run(
+                "INSERT INTO native_sends VALUES(?,?,?,?,?)",
+                id,
+                req.id,
+                hash("account"),
+                hash("offline"),
+                Date.now(),
+              );
+              throw Error("lost plan receipt");
+            }
+            assert.equal(id, lost);
+            assert(resumed);
+          }
           return {
             id: randomUUID(),
             text: JSON.stringify(
@@ -600,6 +631,26 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
         await service.next();
         await wait(12);
         const job = desk.status().jobs[0];
+        if (recovery && job.state === "blocked" && !resumed) {
+          assert(post);
+          assert(job.recoverable, JSON.stringify(job));
+          assert.equal((await status()).jobs[0].state, "blocked");
+          assert.equal(await service.next(), false);
+          assert.equal(
+            (await post("recover-plan", { id: req.id, calls: 99 })).status,
+            409,
+          );
+          assert.equal(
+            (await post("recover-plan", { id: req.id })).status,
+            200,
+          );
+          assert.equal(
+            (await post("recover-plan", { id: req.id })).status,
+            409,
+          );
+          resumed = true;
+          continue;
+        }
         peak = Math.max(peak, app.status().allocatedGB);
         const attempt = job.attempts[completed];
         if (attempt && ["passed", "failed"].includes(String(attempt.state))) {
@@ -639,6 +690,22 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       const j = desk.status().jobs[0];
       assert.equal(j.state, "accepted", JSON.stringify(j));
       assert(j.usage.bound);
+      if (recovery) {
+        assert(resumed);
+        assert.equal(planSends, 1);
+        assert.equal(
+          separate.one("SELECT state FROM provider_queue WHERE id=?", lost!)
+            ?.state,
+          "blocked",
+        );
+        assert.equal(
+          separate.one(
+            "SELECT state FROM provider_queue WHERE id=?",
+            "history/" + lost,
+          )?.state,
+          "done",
+        );
+      }
       assert.equal(separate.all("SELECT 1 FROM flash_inventory").length, 1);
       assert.equal(separate.all("SELECT 1 FROM provider_approval").length, 1);
       assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);

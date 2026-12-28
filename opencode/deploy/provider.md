@@ -12,6 +12,8 @@ The server grants 30 minutes, up to nine attempts across at most three developer
 
 **Cancel** stops one task. **Pause sends** blocks further sends and new launches until **Resume live**. Resume does not restart prior tasks. **Emergency disable** persists across restarts and cannot be cleared from the UI. Wait for worker releases before rolling back. Cancelled or interrupted calls can still cost money.
 
+If a blocked project shows **Resume live from Astra’s saved plan**, the original plan was sent and no later turn or Flash charge was recorded. Confirm once to check that answer against the original account, session, prompt and send record. This opens a fresh 30-minute window on the same task with unchanged call and attempt limits. An unverifiable answer stops the task. Refreshing, restarting and clicking **Run live** on the same scope never trigger recovery.
+
 ## Before rollout
 
 Review the rendered changes against main. The existing controller, worker environment and admission image must all use the same new digest as the installer and sender. The ordinary OpenCode manifest stays byte-identical. The separate CLI uses its existing pinned 2.6.1 image. The additional deployment has no Service, Ingress or service account token. Its policy denies inbound network traffic and permits cluster DNS and public IPv4 HTTPS. It does not provide a DNS name allowlist. The sender fixes the DeepSeek destinations. The plugin checks the exact ChatGPT responses URL and primary request. No worker or controller egress is added.

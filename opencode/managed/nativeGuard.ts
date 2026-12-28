@@ -213,7 +213,11 @@ export function nativeGuard(fixture?: string, release?: Release) {
             e.response.ok &&
             !e.response.redirected &&
             e.request.url === (fixture ?? subscriptionBase) + "/responses" &&
-            (!release || e.response.url === e.request.url)
+            // OpenCode 2.6.1 can wrap the response in a new Response
+            // without a URL. Still require the pinned request, redirect
+            // rejection, and an exact match for any reported final URL.
+            e.request.redirect === "error" &&
+            (e.response.url === "" || e.response.url === e.request.url)
               ? "answered"
               : "denied";
       });

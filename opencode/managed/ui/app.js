@@ -342,6 +342,17 @@ async function refreshLive() {
           j.request.effort,
       );
       if (j.error) add(row, "p", j.error);
+      if (j.recoverable) {
+        add(row, "button", "Resume live from Astra’s saved plan").onclick =
+          () => {
+            if (
+              confirm(
+                "Verify this saved plan and continue the same task using ChatGPT and paid Flash within the original call limits?",
+              )
+            )
+              development("recover-plan", { id: j.id });
+          };
+      }
       add(row, "p", j.request.objective);
       if (j.state === "accepted")
         add(
