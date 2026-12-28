@@ -298,7 +298,12 @@ import { FlashSender } from "./inference.js";
 import type { Runner } from "./runner.js";
 import { git } from "./project.js";
 import { register, projectCalls } from "./profiles.js";
-import { projectPlan } from "./authority.js";
+import {
+  projectPlan,
+  bindProject,
+  authority as installAuthority,
+  connection,
+} from "./authority.js";
 import { startServer, model } from "./server.js";
 import { packet } from "./script.js";
 import { comparison, type Observation } from "./comparison.js";
@@ -471,7 +476,39 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
           });
         },
       );
-      const service = new Sender(authority, () => principals, sender);
+      installAuthority(authority);
+      const service = new Sender(
+        authority,
+        async (task) => {
+          if (
+            !separate.one("SELECT 1 FROM provider_approval WHERE task=?", task)
+          ) {
+            await bindProject(
+              authority,
+              task,
+              hash("account"),
+              "offline",
+              async (url, init) => {
+                assert.equal(init?.method, "GET");
+                return Response.json(
+                  String(url).endsWith("/models")
+                    ? { data: [{ id: "deepseek-flash" }] }
+                    : {
+                        is_available: true,
+                        balance_infos: [
+                          { currency: "CNY", total_balance: "1.75" },
+                        ],
+                      },
+                );
+              },
+            );
+          }
+          assert.equal(connection(authority, task, "offline"), hash("account"));
+          assert.throws(() => connection(authority, task, "other"));
+          return principals;
+        },
+        sender,
+      );
       service.restart();
       const app = new Hosted(root, fleet, desk);
       let draft: string;
@@ -525,40 +562,19 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       const plan = projectPlan(authority, draft, 2);
       assert.equal(plan.calls, projectCalls(2));
       assert.equal(plan.flashCalls, 9);
-      const now = Date.now(),
-        zone = "Asia/Singapore",
-        end = now + 180000;
-      desk.spend.provision({
-        zone,
-        period: month(now, zone),
-        validUntil: end,
-        evidence: "double",
-        isolated: true,
-        currency: "CNY",
-        miss: 200,
-        generated: 800,
-        priceUntil: end,
-      });
-      desk.spend.approve({
-        id: req.id,
-        kind: "managed",
-        scope: scope(req, profile),
-        effort: req.effort,
-        start: now,
-        end,
-        calls: plan.calls,
-        fen: 2000,
-        approval: "offline",
-      });
-      assert.throws(() => desk.submit({ ...req, objective: "different" }));
+      assert.equal(staged.live.available, true);
+      assert(!authority.db.one("SELECT 1 FROM allowances"));
+      fleet.pause();
       if (post) {
-        assert.equal(
-          (await post("submit", { ...req, criteria: "other" })).status,
-          409,
-        );
-        assert.equal((await post("submit", req)).status, 200);
-      } else assert.equal(desk.submit(req), req.id);
-      assert.equal(desk.submit({ ...req, id: randomUUID() }), req.id);
+        assert.equal((await post("run", { ...req, calls: 99 })).status, 409);
+        const launched = await post("run", req);
+        assert.equal(launched.status, 200);
+        assert.equal((await launched.json()).id, req.id);
+      } else assert.equal(desk.runLive(req), req.id);
+      assert.throws(() => desk.runLive({ ...req, objective: "different" }));
+      assert.equal(desk.runLive({ ...req, id: randomUUID() }), req.id);
+      assert.equal((await status()).jobs[0].id, req.id);
+      assert.equal(authority.db.all("SELECT 1 FROM allowances").length, 1);
       let started = Date.now(),
         previousQueue = 0,
         peak = 0,
@@ -622,6 +638,9 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       }
       const j = desk.status().jobs[0];
       assert.equal(j.state, "accepted", JSON.stringify(j));
+      assert(j.usage.bound);
+      assert.equal(separate.all("SELECT 1 FROM flash_inventory").length, 1);
+      assert.equal(separate.all("SELECT 1 FROM provider_approval").length, 1);
       assert.equal(j.attempts.length, scenario === "bug" ? 2 : 1);
       assert.equal(j.result.verification.revision, j.result.revision);
       const checked = [...api.seen.values()].find(
@@ -646,7 +665,8 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       );
       assert(!JSON.stringify(j).includes("checks complete"));
       assert(!JSON.stringify(j).includes(marker));
-      assert.equal(desk.spend.status().reason, "Paused");
+      assert.equal(desk.spend.status().reason, null);
+      assert(desk.status().live.available);
       assert(!desk.status().drafts.length);
       assert(
         [...api.seen.values()].every((x) =>
@@ -659,7 +679,7 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       assert.equal(recovered.jobs[0].result.draft, j.result.draft);
       if (post)
         assert.equal(
-          (await post("submit", { ...req, id: randomUUID() })).status,
+          (await post("run", { ...req, id: randomUUID() })).status,
           200,
         );
       assert.equal(await service.next(), false);
@@ -678,6 +698,28 @@ for (const variant of ["bug", "trivial", "multi", "hosted"] as const) {
       assert.equal(api.pods.size, 0);
       assert.equal(fleet.ledger.exposure(), 0);
       assert.deepEqual(new Desk(fleet).status().jobs[0], j);
+      if (post) {
+        const second = { ...req, id: randomUUID(), objective: "Another task" };
+        assert.equal((await post("pause", {})).status, 200);
+        assert.equal((await post("run", second)).status, 409);
+        assert.equal((await post("resume", {})).status, 200);
+        assert.equal((await post("run", second)).status, 200);
+        assert.equal((await post("cancel", { id: second.id })).status, 200);
+        assert(!desk.spend.active(second.id));
+        assert.equal((await post("disable", {})).status, 200);
+        assert.equal((await post("resume", {})).status, 409);
+        assert.equal(
+          (
+            await post("run", {
+              ...second,
+              id: randomUUID(),
+              objective: "Disabled",
+            })
+          ).status,
+          409,
+        );
+        assert.equal(await service.next(), false);
+      }
       // Single-model control arms only see scoped bytes and never receive a Control.
       for (const arm of ["astra-only", "flash-only"] as const) {
         const start = Date.now();

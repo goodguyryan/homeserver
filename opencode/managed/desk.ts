@@ -5,13 +5,21 @@ import { Spend } from "./spend.js";
 import {
   catalog,
   attemptLimit,
+  projectAttempts,
+  projectCalls,
+  flashCalls,
   scope,
   type Request,
   validateProfile,
 } from "./profiles.js";
 export { scope, type Request } from "./profiles.js";
 import type { Runner } from "./runner.js";
-import { canaryObjective, type Profile, type Case } from "./candidate.js";
+import {
+  canary,
+  canaryObjective,
+  type Profile,
+  type Case,
+} from "./candidate.js";
 import { develop } from "./engineering.js";
 import { resources, usage } from "./evidence.js";
 
@@ -43,12 +51,13 @@ export class Desk {
     this.spend = new Spend(fleet.db);
     catalog(fleet.db);
     fleet.db.db.exec(
-      `CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
+      `CREATE TABLE IF NOT EXISTS development_errors(id TEXT PRIMARY KEY,error TEXT NOT NULL);
+       CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
        CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
     );
     // Never replay a possibly sent prompt after controller interruption.
     for (const r of fleet.db.all(
-      "SELECT id FROM development WHERE state='running'",
+      "SELECT id FROM development WHERE state IN ('queued','running')",
     ))
       this.close(String(r.id), "interrupted");
   }
@@ -77,23 +86,7 @@ export class Desk {
           )
           .map((row) => {
             const request: Request = JSON.parse(String(row.request));
-            const grant = this.permission(
-              String(row.scope),
-              request.effort,
-              now,
-            );
-            return {
-              scope: row.scope,
-              request,
-              approval: grant
-                ? {
-                    effort: request.effort,
-                    expires: grant.expires,
-                    calls: grant.calls,
-                    fen: grant.fen,
-                  }
-                : null,
-            };
+            return { scope: row.scope, request };
           })
       : [];
     const profiles = this.approved.map(({ profile: p }) => ({
@@ -123,20 +116,7 @@ export class Desk {
                   ]
                 : [];
             })
-          : this.projectRunner
-            ? drafts
-                .filter(
-                  (d) =>
-                    d.request.repo === p.repo &&
-                    d.request.base === p.base &&
-                    d.approval,
-                )
-                .map((d) => ({
-                  ...d.approval!,
-                  objective: d.request.objective,
-                  criteria: d.request.criteria,
-                }))
-            : undefined,
+          : undefined,
       mode: p.mode ?? "development",
       objective: p.mode === "inspect" ? canaryObjective : undefined,
       repo: p.repo,
@@ -145,15 +125,28 @@ export class Desk {
       test: p.test,
     }));
     const poolReady = this.fleet.ready && this.fleet.enabled;
+    const mode = db.one("SELECT state FROM inference_policy")!.state;
+    const projectReady =
+      !!this.projectRunner &&
+      this.fleet.ready &&
+      !this.fleet.fault &&
+      (mode === "paused" || mode === "owner") &&
+      !db.one("SELECT 1 FROM development WHERE state IN ('queued','running')");
     return {
+      live: {
+        available: projectReady,
+        paused: mode === "suspended",
+        disabled: mode === "disabled",
+        attempts: projectAttempts,
+        calls: projectCalls(projectAttempts),
+        flashCalls: flashCalls(projectAttempts),
+      },
       budget,
       drafts,
       poolReady,
       now,
       enabled:
-        poolReady &&
-        !budget.reason &&
-        profiles.some((p) => p.windows === undefined || p.windows.length > 0),
+        poolReady && !budget.reason && profiles.some((p) => p.windows?.length),
       profiles,
       jobs: db
         .all(
@@ -164,6 +157,8 @@ export class Desk {
           return {
             id,
             state: j.state,
+            error: db.one("SELECT error FROM development_errors WHERE id=?", id)
+              ?.error,
             request: JSON.parse(String(j.request)),
             result: j.result ? JSON.parse(String(j.result)) : undefined,
             money: this.spend.totals(id),
@@ -248,9 +243,70 @@ export class Desk {
       Date.now(),
     );
   }
-  submit(r: Request) {
-    const { key } = this.match(r),
+  // Only an authenticated Run live POST reaches this transaction. A saved draft
+  // has no authority. Retransmission by client ID or exact scope is read-only.
+  runLive(r: Request) {
+    const { key, a } = this.match(r),
       db = this.fleet.db;
+    assert(this.projectRunner && !a.profile.mode);
+    return db.tx(() => {
+      const prior = db.one(
+        "SELECT id,scope FROM development WHERE id=? OR scope=? ORDER BY id=? DESC LIMIT 1",
+        r.id,
+        key,
+        r.id,
+      );
+      if (prior) {
+        assert(prior.scope === key);
+        return String(prior.id);
+      }
+      assert(this.fleet.ready && !this.fleet.fault);
+      assert(
+        !db.one(
+          "SELECT 1 FROM development WHERE state IN ('queued','running')",
+        ),
+      );
+      assert(!db.one("SELECT 1 FROM tasks WHERE task=?", r.id));
+      assert(!db.one("SELECT 1 FROM jobs WHERE id=?", r.id));
+      const now = Date.now();
+      assert(
+        db.run(
+          "UPDATE inference_policy SET state='owner',zone='Asia/Singapore',funding=NULL WHERE state IN ('paused','owner')",
+        ).changes,
+      );
+      db.run(
+        "INSERT OR IGNORE INTO project_drafts VALUES(?,?,?)",
+        key,
+        JSON.stringify(r),
+        now,
+      );
+      this.spend.approve({
+        id: r.id,
+        kind: "managed",
+        scope: key,
+        effort: r.effort as "low" | "medium" | "high",
+        start: now,
+        end: now + 30 * 60000,
+        calls: projectCalls(projectAttempts),
+        flashCalls: flashCalls(projectAttempts),
+        fen: null,
+        approval: "owner/run/" + r.id,
+      });
+      db.run(
+        "INSERT INTO development VALUES(?,?,?,'queued',?,NULL)",
+        r.id,
+        key,
+        JSON.stringify(r),
+        now,
+      );
+      db.run("UPDATE switch SET enabled=1");
+      return r.id;
+    });
+  }
+  submit(r: Request) {
+    const { key, a } = this.match(r),
+      db = this.fleet.db;
+    assert(!this.projectRunner || a.profile.mode === "inspect");
     const prior = db.one(
       "SELECT id,scope FROM development WHERE id=? OR scope=?",
       r.id,
@@ -296,7 +352,13 @@ export class Desk {
   close(id: string, state = "cancelled") {
     if (!this.finish(id, state, null)) return;
     this.spend.cancel(id);
-    if (this.approved.some((x) => x.profile.mode === "inspect"))
+    if (
+      this.fleet.db.one(
+        "SELECT 1 FROM development WHERE id=? AND json_extract(request,'$.base')=?",
+        id,
+        canary().base,
+      )
+    )
       this.spend.stop("paused");
     this.fleet.stop(id, state);
   }
@@ -338,7 +400,21 @@ export class Desk {
       ).changes
     )
       return;
-    this.run(r, a).catch(() => this.close(r.id, "blocked"));
+    this.run(r, a).catch(() => {
+      const last = db.one(
+        "SELECT key FROM turns WHERE task=? ORDER BY rowid DESC LIMIT 1",
+        r.id,
+      );
+      if (last && /^[a-z0-9_/-]{1,100}$/.test(String(last.key)))
+        db.run(
+          "INSERT OR IGNORE INTO development_errors VALUES(?,?)",
+          r.id,
+          "Stopped at " +
+            last.key +
+            ". Check the provider evidence and worker status.",
+        );
+      this.close(r.id, "blocked");
+    });
   }
   private async run(r: Request, a: Assignment) {
     const target = a.runner(r),
@@ -394,7 +470,6 @@ export class Desk {
     if (!this.finish(r.id, String(c.current().state), JSON.stringify(result)))
       return;
     this.spend.cancel(r.id);
-    if (a.profile.mode === "inspect" || this.projectRunner)
-      this.spend.stop("paused");
+    if (a.profile.mode === "inspect") this.spend.stop("paused");
   }
 }

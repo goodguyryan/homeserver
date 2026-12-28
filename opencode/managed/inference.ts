@@ -7,6 +7,8 @@ import { hash } from "./project.js";
 import { digest, canary, canaryFile } from "./candidate.js";
 import { Spend, flashRoute, outputLimit, type Intent } from "./spend.js";
 
+// Only fixed diagnostics and HTTP status numbers may cross to Development.
+export class RouteFailure extends Error {}
 // Inspect only integration method, connection state and model IDs. A catalogue
 // match alone does not attest to the selected outbound HTTP/WebSocket transport.
 export async function inspectConnections(
@@ -263,6 +265,8 @@ export class FlashSender {
           },
         }),
     );
+    if (!response.ok)
+      throw new RouteFailure("Flash completion HTTP " + response.status);
     assert(
       response.ok &&
         response.body &&
@@ -295,6 +299,11 @@ export class FlashSender {
       input: result.usage.prompt_tokens,
       output: result.usage.completion_tokens,
       providerID: result.id,
+      ...(Number.isSafeInteger(result.usage.prompt_cache_hit_tokens) &&
+      result.usage.prompt_cache_hit_tokens >= 0 &&
+      result.usage.prompt_cache_hit_tokens <= result.usage.prompt_tokens
+        ? { cacheHit: result.usage.prompt_cache_hit_tokens }
+        : {}),
     });
     assert(
       result.choices.length === 1 && result.choices[0].finish_reason === "stop",

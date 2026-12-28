@@ -21,10 +21,10 @@ import { models } from "./server.js";
 import { Store } from "./control.js";
 import { Spend } from "./spend.js";
 import { Sender } from "./relay.js";
-import { FlashSender, inspectConnections } from "./inference.js";
+import { FlashSender, inspectConnections, RouteFailure } from "./inference.js";
 import {
   approveCanary,
-  approveProject,
+  bindProject,
   projectPlan,
   inventory,
   authority,
@@ -165,8 +165,22 @@ export async function run(command: string, effort = "low") {
   if (command === "serve") {
     const runner = new Sender(
       spend,
-      (task) => {
-        const account = connection(spend, task, key());
+      async (task) => {
+        if (!existsSync(secretPath))
+          throw new RouteFailure("Managed Flash key missing");
+        const credential = key();
+        if (!db.one("SELECT 1 FROM provider_approval WHERE task=?", task)) {
+          const effort = String(
+            db.one("SELECT effort FROM tasks WHERE task=?", task)?.effort,
+          );
+          const account = await subscriptionAccount(site, effort).catch(() => {
+            throw new RouteFailure(
+              "ChatGPT OAuth or requested Astra and Sol routes unavailable",
+            );
+          });
+          await bindProject(spend, task, account, credential);
+        }
+        const account = connection(spend, task, credential);
         return new CanaryPrincipals(site, spend, task, account);
       },
       {
@@ -193,7 +207,7 @@ export async function run(command: string, effort = "low") {
     }
   }
   if (command === "pause") {
-    spend.stop("paused");
+    spend.stop("suspended");
     return;
   }
   if (command === "inventory") {
@@ -243,7 +257,7 @@ export async function run(command: string, effort = "low") {
     );
     return;
   }
-  assert(command === "approve" || command === "approve-project");
+  assert(command === "approve");
   const record = await input(32768);
   assert(record.effort === effort);
   const account = await subscriptionAccount(site, effort);
@@ -251,13 +265,6 @@ export async function run(command: string, effort = "low") {
   assert(hash(credential) === record.flash && record.account === account);
   await inventory(spend, credential);
   console.log(
-    JSON.stringify(
-      (command === "approve" ? approveCanary : approveProject)(
-        spend,
-        record,
-        account,
-        credential,
-      ),
-    ),
+    JSON.stringify(approveCanary(spend, record, account, credential)),
   );
 }
