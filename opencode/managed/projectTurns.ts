@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { grant, type Store } from "./control.js";
 import type { Worker } from "./runner.js";
 import { draft } from "./profiles.js";
-import { checkedResolution, resolutionRequest } from "./resolution.js";
+import {
+  checkedResolution,
+  resolutionRequest,
+  checkedCorrection,
+  correctionRequest,
+} from "./resolution.js";
 import { hash } from "./project.js";
 import { digest } from "./candidate.js";
 import type { SQLOutputValue } from "node:sqlite";
@@ -63,6 +68,47 @@ export function projectTurn(
     });
     return brief;
   };
+  const correction = (number: number) => {
+    const change = done("patch/" + number),
+      rerun = done("verify/" + number);
+    assert.deepEqual(rerun.identity, change.identity);
+    assert(
+      rerun.passed === true &&
+        change.identity.task === task &&
+        change.identity.revision === row.digest,
+    );
+    assert.deepEqual(done("decision/accept/" + change.identity.attempt), {});
+    return correctionRequest(
+      base,
+      goal,
+      done("plan").criteria,
+      findings().resolution,
+      change,
+      done("brief/" + number),
+      rerun.logHash,
+    );
+  };
+  const developerFeedback = (previous: number) => {
+    if (!previous) return findings();
+    const brief = done("brief/" + previous);
+    if (
+      !db.one(
+        "SELECT 1 FROM turns WHERE task=? AND key=?",
+        task,
+        "decision/accept/" + done("patch/" + previous).identity.attempt,
+      )
+    )
+      return brief;
+    const request = correction(previous);
+    return {
+      ...brief,
+      ...(request.resolution ? { resolution: request.resolution } : {}),
+      instructions: checkedCorrection(
+        done("correction/" + previous),
+        request.reference,
+      ),
+    };
+  };
   if (w.role === "astra") {
     if (key === "plan") {
       assert(!row.digest && typeof format === "string");
@@ -109,7 +155,11 @@ export function projectTurn(
       }
       if (/^developer-[123]$/.test(slot)) {
         assert(!active);
-        findings();
+        const prior = db.one(
+          "SELECT count(*) AS n FROM attempts WHERE task=?",
+          task,
+        );
+        developerFeedback(Number(prior?.n));
         return give(grant("developer", JSON.stringify(paths)));
       }
       assert(
@@ -131,6 +181,8 @@ export function projectTurn(
     const rerun = done("verify/" + n);
     assert(rerun.passed === true);
     assert.deepEqual(rerun.identity, identity);
+    if (key === "correction/" + n)
+      return assert.deepEqual(packet, correction(n));
     return decision("accept/" + active.id, {
       goal,
       identity,
@@ -203,7 +255,7 @@ export function projectTurn(
       action: "implement",
       goal,
       criteria,
-      feedback: n === 1 ? findings() : done("brief/" + (n - 1)),
+      feedback: developerFeedback(n - 1),
       files: read.files,
       binding: read.identity,
       format,

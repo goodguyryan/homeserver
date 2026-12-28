@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { Control, grant } from "./control.js";
 import { begin, integrate, record, gates } from "./gates.js";
-import { checkedResolution, resolutionRequest } from "./resolution.js";
+import {
+  checkedResolution,
+  resolutionRequest,
+  checkedCorrection,
+  correctionRequest,
+} from "./resolution.js";
 import { hash } from "./project.js";
 import {
   digest,
@@ -187,9 +192,12 @@ export async function develop(
   let feedback = initialFeedback,
     previous = original;
   assert(Number.isSafeInteger(limit) && limit >= 1 && limit <= 9);
+  let developer = 1,
+    used = 0;
   for (let number = 1; number <= limit; number++) {
-    const slot = "developer-" + Math.ceil(number / 3);
-    if (number % 3 === 1)
+    assert(developer <= 3, "delegation exhausted");
+    const slot = "developer-" + developer;
+    if (used++ === 0)
       await c.authorise(slot, grant("developer", JSON.stringify(paths)));
     const attempt = begin(c, "try/" + number, slot);
     const binding = { task: c.task, attempt, revision: digest(base, previous) };
@@ -219,6 +227,15 @@ export async function develop(
     assert(
       revision !== binding.revision && revision !== digest(base, original),
       "unchanged proposal",
+    );
+    assert(
+      !c.store.one(
+        "SELECT 1 FROM runs WHERE task=? AND digest=? AND attempt<>? AND EXISTS (SELECT 1 FROM turns WHERE task=runs.task AND key='decision/accept/'||runs.attempt)",
+        c.task,
+        revision,
+        attempt,
+      ),
+      "previously declined candidate",
     );
     integrate(c, revision);
     const identity = { task: c.task, attempt, revision };
@@ -330,48 +347,78 @@ export async function develop(
       assert(rerun.passed === true);
       await finish(verify);
       gates(c, revision, attempt);
-      const decision = await c.decision("accept/" + attempt, {
+      const decision = await c.reviewDecision("accept/" + attempt, {
         goal,
         identity,
         feedback,
         verified: rerun.logHash,
       });
-      const draft = [
-        "# Managed change",
-        "Human review and merge required.",
-        JSON.parse(goal).objective,
-        JSON.parse(goal).criteria ||
-          "Acceptance criteria from plan: " + plan.criteria,
-        "Base " + base,
-        "Candidate " + revision,
-        "Tested twice using node --test " + profile.test,
-        "Independent review passed. Astra decision " + decision,
-      ].join("\n\n");
-      c.store.tx(() => {
-        gates(c, revision, attempt);
-        c.store.run("UPDATE attempts SET state='passed' WHERE id=?", attempt);
-        c.store.run("UPDATE tasks SET state='accepted' WHERE task=?", c.task);
-      });
-      await finish(slot);
-      return {
-        revision,
-        patch,
-        draft,
-        brief: feedback,
-        ...(initialFeedback.resolution
-          ? { resolution: initialFeedback.resolution }
-          : {}),
-        verification: { passed: true, revision, logHash: rerun.logHash },
+      if (decision) {
+        const draft = [
+          "# Managed change",
+          "Human review and merge required.",
+          JSON.parse(goal).objective,
+          JSON.parse(goal).criteria ||
+            "Acceptance criteria from plan: " + plan.criteria,
+          "Base " + base,
+          "Candidate " + revision,
+          "Tested twice using node --test " + profile.test,
+          "Independent review passed. Astra decision " + decision,
+        ].join("\n\n");
+        c.store.tx(() => {
+          gates(c, revision, attempt);
+          c.store.run("UPDATE attempts SET state='passed' WHERE id=?", attempt);
+          c.store.run("UPDATE tasks SET state='accepted' WHERE task=?", c.task);
+        });
+        await finish(slot);
+        return {
+          revision,
+          patch,
+          draft,
+          brief: feedback,
+          ...(initialFeedback.resolution
+            ? { resolution: initialFeedback.resolution }
+            : {}),
+          verification: { passed: true, revision, logHash: rerun.logHash },
+        };
+      }
+      assert(
+        number < limit && developer < 3,
+        "Astra declined the last candidate",
+      );
+      const request = correctionRequest(
+        base,
+        goal,
+        plan.criteria,
+        initialFeedback.resolution,
+        change,
+        feedback,
+        rerun.logHash,
+      );
+      const answer = await ask("astra", "correction/" + number, request);
+      feedback = {
+        ...feedback,
+        resolution: initialFeedback.resolution,
+        instructions: checkedCorrection(answer, request.reference),
       };
-    }
-    if (tested.outcome !== reviewed.outcome || feedback.disagreement !== "none")
+      // A previous deployment may already have released this developer.
+      // A refusal always requires a fresh Astra grant and session.
+      used = 3;
+    } else if (
+      tested.outcome !== reviewed.outcome ||
+      feedback.disagreement !== "none"
+    )
       await c.decision("resolve/" + number, { identity, feedback });
     c.store.run(
       "UPDATE attempts SET state='failed',summary=? WHERE id=?",
       feedback.summary,
       attempt,
     );
-    if (number % 3 === 0) await finish(slot);
+    if (used === 3) {
+      await finish(slot);
+      developer++;
+      used = 0;
+    }
     previous = files;
   }
   throw Error("delegation exhausted");

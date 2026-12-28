@@ -132,6 +132,11 @@ export class Control {
     return this.#start(slot, g.role, g.scope, g.gb, receipt);
   }
   async decision(key: string, proposal: object) {
+    const approval = await this.reviewDecision(key, proposal);
+    assert(approval, "missing Astra decision");
+    return approval;
+  }
+  async reviewDecision(key: string, proposal: object) {
     this.open();
     await this.runner.status(this.worker("astra"));
     const payload = {
@@ -144,11 +149,9 @@ export class Control {
       action: "decide",
       payload,
     });
-    assert.deepEqual(
-      JSON.parse(response.text),
-      { approve: payload },
-      "missing Astra decision",
-    );
+    const answer = JSON.parse(response.text);
+    if (JSON.stringify(answer) === "{}") return null;
+    assert.deepEqual(answer, { approve: payload }, "missing Astra decision");
     return response.id;
   }
   async #start(
