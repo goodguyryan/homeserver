@@ -4,9 +4,18 @@
 
 The [provider runbook](deploy/provider.md) supersedes the approval and inspection instructions in the historical entries below. A deliberate authenticated **Run live** action issues a single task-bound grant for a registered Node project. Drafts and reconnects are inert. Every project uses the dedicated subscription and paid Flash through the sender, with the existing independent review and test replay. Human review is required for deployment and for generated patches.
 
+At `572e6da` (PR #28), Argo reported Synced and Healthy. The authenticated hosted Development endpoint continued the two corrected tasks with their existing plans, explorer sessions and spend records. Both reconnected, passed the registered Node checks twice on the same patch, and passed independent tester and reviewer assessments. Both peaked at 6 GB, with zero worker pods and zero reserved bytes at completion. The controller reported live mode available. Browser behavior and stop controls were exercised offline.
+
+- **Label order** reached Astra acceptance and returned a draft for human review. The initial candidate was preserved through the report continuation.
+- **Port loader** received an explicit Astra resolution before development. Sol later flagged a possible non-port error for an invalid value that cannot convert to a string. Astra declined the candidate without giving a reason. It has no approved draft.
+
+The two corrected tasks used 23 Astra, 4 Sol and 12 Flash calls cumulatively. Wallet samples showed no change at the reported precision during these continuations. Actual Flash settlement remains unknown. These totals exclude earlier blocked submissions.
+
+The follow-up gives Astra a separate choice to specify an in-scope correction or stop. It preserves the refusal and requires a distinct candidate, new worker grants, independent checks, fresh replay and Astra acceptance. A live correction is pending human merge and rollout verification.
+
 At `38d39fd`, Argo reported the merged release synced and healthy. The two initial Astra plans were recovered without a second planning send. One initial Flash turn recorded usage but no usable result. A saved labels request still contained the port objective and received no developer grant. On the corrected requests, each project received three explorer reports, Sol consolidation and a successful reconnect. The port request stopped on an empty Astra response to a disagreement. The labels patch passed its first Node test, but the tester returned the correct log digest as a scalar. Both ended with no worker pods and zero reservations. Neither had completed independent review, fresh replay and Astra acceptance at that point.
 
-The follow-up isolates unsent objectives by revision and checks both single-hash representations against the original evidence. An explicit Astra resolution can address conflicting exploration findings. The two eligible continuation actions are described in the runbook. Full live acceptance still requires verification after deployment.
+The follow-up isolates unsent objectives by revision and checks both single-hash representations against the original evidence. An explicit Astra resolution can address conflicting exploration findings. The runbook describes both continuation actions.
 
 At `8846dc9`, Argo reported the merged revision synced and healthy. Both owner requests reached Astra on the dedicated subscription. Both stopped before Sol or Flash because the response guard required an echoed URL. OpenCode 2.6.1 can return a wrapped response with the URL omitted. The guard now checks the original destination, redirect policy and redirect flag, plus the final URL whenever present. A separate owner action can recover an interrupted initial plan from authenticated session history without repeating its send. The original blocked queue record is retained. Full live acceptance remains to be verified after rollout.
 
