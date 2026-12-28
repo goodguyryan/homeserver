@@ -258,7 +258,8 @@ test("subscription release is local, exact, single use and separate from Flash l
   assert.equal(await send(account), 403);
   db.run("UPDATE switch SET enabled=1");
   const hooks = new Map<string, (e: unknown) => Promise<void>>();
-  let submit!: (raw: string) => Promise<string>;
+  let submit!: (raw: string) => Promise<string>,
+    failure!: (raw: string) => Promise<string>;
   const guard = nativeGuard(
     undefined,
     async (t, w, a) => (await send(a, secret, t, w)) === 204,
@@ -282,6 +283,7 @@ test("subscription release is local, exact, single use and separate from Flash l
     rpc: {
       register: async (_, methods) => {
         submit = methods.submit;
+        failure = methods.failure;
       },
     },
   });
@@ -313,6 +315,11 @@ test("subscription release is local, exact, single use and separate from Flash l
   await hooks.get("http.request")!(event);
   assert.equal(event.response, undefined);
   assert.equal(event.request.redirect, "error");
+  await hooks.get("http.response")!({
+    ...event,
+    response: new Response("private error", { status: 429 }),
+  });
+  assert.equal(await failure(JSON.stringify({ session, id })), "HTTP 429");
   assert.equal(await send(account), 403);
   assert.equal(db.one("SELECT count(*) n FROM native_sends")?.n, 1);
   assert.deepEqual(spend.totals(task), { calls: 0, actual: 0, held: 0 });
@@ -391,7 +398,10 @@ test("Flash inventory checks the exact account model and CNY without inference, 
     assert.equal(url, "https://api.deepseek.com/user/balance");
     return Response.json({
       is_available: true,
-      balance_infos: [{ currency, total_balance: amount }],
+      balance_infos: [
+        { currency: "USD", total_balance: "0.00" },
+        { currency, total_balance: amount },
+      ],
     });
   };
   const report = await inventory(spend, "fake", get);
@@ -410,10 +420,10 @@ test("Flash inventory checks the exact account model and CNY without inference, 
   assert.equal(db.one("SELECT count(*) n FROM allowances")?.n, 0);
 });
 
-import { approveProject, projectPlan } from "./authority.js";
+import { projectPlan } from "./authority.js";
 import { register, scope } from "./profiles.js";
 import { synthetic } from "./candidate.js";
-test("project approval requires a completed same-account inspection, settled Flash usage and the reviewed plan", (t) => {
+test("project plan derives limits from the registered revision without a prior inspection", (t) => {
   const db = new Store(":memory:"),
     spend = new Spend(db);
   t.after(() => db.db.close());
@@ -445,118 +455,6 @@ test("project approval requires a completed same-account inspection, settled Fla
   assert.equal(plan.calls, 20);
   assert.equal(plan.flashCalls, 6);
   assert.throws(() => projectPlan(spend, fingerprint, 10));
-  const now = Date.now(),
-    end = now + 60000,
-    account = hash("connection"),
-    key = "fixture",
-    inspection = "synthetic-test";
-  const record = {
-    ...plan,
-    effort,
-    plan,
-    inspection,
-    start: now,
-    end,
-    account,
-    flash: hash(key),
-    approval: "test",
-    entitlement: "test",
-    fen: 1278,
-    funding: {
-      period: month(now, "Asia/Singapore"),
-      zone: "Asia/Singapore",
-      currency: "CNY" as const,
-      evidence: "test",
-      validUntil: end,
-      priceUntil: end,
-      isolated: true,
-      miss: 200,
-      generated: 800,
-    },
-  };
-  const approve = () => approveProject(spend, record, account, key);
-  assert.throws(approve);
-  db.run(
-    "INSERT INTO development VALUES(?,?,?,'inspected')",
-    inspection,
-    "demo",
-    "{}",
-  );
-  db.run(
-    "INSERT INTO allowances VALUES(?,?,1)",
-    inspection,
-    JSON.stringify({ end, kind: "managed" }),
-  );
-  db.run(
-    "INSERT INTO provider_approval VALUES(?,?,?,?)",
-    inspection,
-    account,
-    hash(key),
-    "test",
-  );
-  db.run(
-    "INSERT INTO tasks VALUES(?,?,?,?,'inspected',NULL)",
-    inspection,
-    canary().base,
-    "",
-    effort,
-  );
-  db.run(
-    "INSERT INTO workers VALUES(?,'astra','session','astra','{}','authority',2,'grant',NULL,'ready')",
-    inspection,
-  );
-  for (let i = 0; i < 6; i++) {
-    const id = "turn" + i;
-    db.run(
-      "INSERT INTO turns VALUES(?,?,'session',?,'{}',?,'{}','done')",
-      inspection,
-      id,
-      id,
-      id,
-    );
-    db.run(
-      "INSERT INTO native_sends VALUES(?,?,?,?,?)",
-      id,
-      inspection,
-      account,
-      hash(id),
-      now,
-    );
-    db.run("INSERT INTO native_usage VALUES(?,?,?)", id, id, "{}");
-  }
-  for (const id of ["a", "b"])
-    db.run(
-      "INSERT INTO liability VALUES(?,?,?,?,'{}','{}',213,NULL,NULL,NULL,'answered','{}')",
-      id,
-      inspection,
-      record.funding.period,
-      now,
-    );
-  assert.throws(approve);
-  db.run("UPDATE inference_policy SET zone='Asia/Singapore'");
-  spend.settle("a", 1, "test-a");
-  spend.settle("b", 1, "test-b");
-  assert.throws(() =>
-    approveProject(
-      spend,
-      { ...record, account: hash("other") },
-      hash("other"),
-      key,
-    ),
-  );
-  assert.throws(() =>
-    approveProject(
-      spend,
-      { ...record, plan: { ...plan, criteria: "different" } },
-      account,
-      key,
-    ),
-  );
-  assert.throws(() =>
-    approveProject(spend, { ...record, fen: 1277 }, account, key),
-  );
-  const granted = approve();
-  assert.equal(granted.maximum, 1278);
-  assert(spend.active(granted.id));
-  assert.throws(approve);
+  assert.equal(db.all("SELECT * FROM allowances").length, 0);
+  assert.equal(db.all("SELECT * FROM liability").length, 0);
 });

@@ -3,7 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { guardRPC, type Ticket } from "./nativeGuard.js";
 import { Local, type Worker, type Endpoint } from "./runner.js";
 import { model } from "./server.js";
-import { managedTurn, inspectConnections } from "./inference.js";
+import { managedTurn, inspectConnections, RouteFailure } from "./inference.js";
 import type { Spend } from "./spend.js";
 import { hash } from "./project.js";
 import { canary } from "./candidate.js";
@@ -206,6 +206,25 @@ export class CanaryPrincipals extends Local {
     assert(start >= 0);
     const turn = history.slice(start + 1).filter((m) => m.type !== "idle");
     const msg = turn[0];
+    if (
+      this.account &&
+      (!msg || msg.type !== "assistant" || msg.error || msg.finish !== "stop")
+    ) {
+      const status = String(
+        await this.api
+          .rpc(guardRPC)
+          .failure(JSON.stringify({ session: w.id, id }), {
+            location: this.site.managed,
+            signal: AbortSignal.timeout(2500),
+          }),
+      );
+      if (
+        /^(HTTP [1-5][0-9]{2}|denied|sent|answered|armed|checking)$/.test(
+          status,
+        )
+      )
+        throw new RouteFailure("ChatGPT " + w.role + " failed · " + status);
+    }
     assert(
       turn.length === 1 &&
         msg.type === "assistant" &&

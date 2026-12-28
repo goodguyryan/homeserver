@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Endpoint, Runner, Worker } from "./runner.js";
+import { subscriptionBase } from "./nativeGuard.js";
 import { models, model } from "./server.js";
 import { grant } from "./control.js";
 import { projectTurn } from "./projectTurns.js";
@@ -7,6 +8,8 @@ import { hash } from "./project.js";
 import { digest, canary, canaryFile } from "./candidate.js";
 import { Spend, flashRoute, outputLimit, type Intent } from "./spend.js";
 
+// Only fixed diagnostics and HTTP status numbers may cross to Development.
+export class RouteFailure extends Error {}
 // Inspect only integration method, connection state and model IDs. A catalogue
 // match alone does not attest to the selected outbound HTTP/WebSocket transport.
 export async function inspectConnections(
@@ -47,7 +50,7 @@ export async function inspectConnections(
       link?.type === "credential" &&
       link.method === "oauth" &&
       !link.status &&
-      settings?.baseURL === "https://chatgpt.com/backend-api/codex" &&
+      settings?.baseURL === subscriptionBase &&
       settings.transport === "http" &&
       !("apiKey" in settings) &&
       !Object.keys(source?.headers ?? {}).some((h) =>
@@ -55,13 +58,23 @@ export async function inspectConnections(
       ) &&
       (name !== models.astra ||
         (!!variant && ["low", "medium", "high"].includes(effort))) &&
+      // The bundled OAuth plugin repeats the subscription URL and adds
+      // these headers to both model records. No variant may change routing.
       [selected, variant].every(
-        (v) =>
+        (v, index) =>
           !v ||
-          (!Object.keys(v.headers ?? {}).length &&
-            !["baseURL", "apiKey", "transport"].some(
-              (k) => k in (v.settings ?? {}),
-            ) &&
+          (Object.keys(v.headers ?? {}).every(
+            (h) =>
+              index === 0 &&
+              [
+                "originator",
+                "chatgpt-account-id",
+                "x-codex-beta-features",
+              ].includes(h.toLowerCase()),
+          ) &&
+            (!("baseURL" in (v.settings ?? {})) ||
+              (index === 0 && v.settings?.baseURL === subscriptionBase)) &&
+            !["apiKey", "transport"].some((k) => k in (v.settings ?? {})) &&
             !("model" in (v.body ?? {}))),
       );
     return {
@@ -263,6 +276,8 @@ export class FlashSender {
           },
         }),
     );
+    if (!response.ok)
+      throw new RouteFailure("Flash completion HTTP " + response.status);
     assert(
       response.ok &&
         response.body &&
@@ -295,6 +310,11 @@ export class FlashSender {
       input: result.usage.prompt_tokens,
       output: result.usage.completion_tokens,
       providerID: result.id,
+      ...(Number.isSafeInteger(result.usage.prompt_cache_hit_tokens) &&
+      result.usage.prompt_cache_hit_tokens >= 0 &&
+      result.usage.prompt_cache_hit_tokens <= result.usage.prompt_tokens
+        ? { cacheHit: result.usage.prompt_cache_hit_tokens }
+        : {}),
     });
     assert(
       result.choices.length === 1 && result.choices[0].finish_reason === "stop",

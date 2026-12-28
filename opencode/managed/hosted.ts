@@ -202,14 +202,28 @@ export function serve(host: Hosted, password: string, origin: string) {
           url.startsWith("/development/") ? 16384 : 4096,
         );
         const f = host.fleet;
-        if (url === "/development/submit")
+        if (url === "/development/run")
+          result = { id: host.desk.runLive(data) };
+        else if (url === "/development/submit")
           result = { id: host.desk.submit(data) };
         else if (url === "/development/save")
           result = { draft: host.desk.save(data) };
         else if (url === "/development/discard") host.desk.discard(data.scope);
         else if (url === "/development/cancel") host.desk.close(data.id);
-        else if (url === "/development/pause") host.desk.spend.stop("paused");
-        else if (url === "/development/disable")
+        else if (url === "/development/pause")
+          host.desk.spend.stop("suspended");
+        else if (url === "/development/resume") {
+          assert(
+            !f.db.one(
+              "SELECT 1 FROM development WHERE state IN ('queued','running')",
+            ),
+          );
+          assert(
+            f.db.run(
+              "UPDATE inference_policy SET state='paused' WHERE state='suspended'",
+            ).changes,
+          );
+        } else if (url === "/development/disable")
           host.desk.spend.stop("disabled");
         else if (url === "/submit")
           result = { id: host.submit(data.request, data.effort, data.mode) };

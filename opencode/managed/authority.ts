@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { canary, canaryObjective } from "./candidate.js";
-import { scope, draft, describe, catalog, projectCalls } from "./profiles.js";
-import { managedTurn } from "./inference.js";
+import {
+  scope,
+  draft,
+  describe,
+  catalog,
+  projectCalls,
+  flashCalls,
+  projectAttempts,
+} from "./profiles.js";
+import { managedTurn, RouteFailure } from "./inference.js";
 import { hash } from "./project.js";
 import { permitted } from "./relay.js";
 import { models } from "./server.js";
@@ -29,7 +37,7 @@ export function authority(spend: Spend) {
  at INTEGER NOT NULL,flash TEXT NOT NULL,balance TEXT NOT NULL);`);
 }
 
-// Operator-only, fixed GETs. Never called by startup, readiness or the UI.
+// Fixed GETs from the trusted sender only, on a live launch or explicit inventory.
 // A balance snapshot is not a per-request invoice and cannot settle a hold.
 export async function inventory(
   spend: Spend,
@@ -44,6 +52,8 @@ export async function inventory(
       signal: AbortSignal.timeout(8000),
       headers: { authorization: "Bearer " + key, accept: "application/json" },
     });
+    if (r.status !== 200)
+      throw new RouteFailure("Flash " + path + " HTTP " + r.status);
     assert(
       r.status === 200 &&
         !r.redirected &&
@@ -58,12 +68,13 @@ export async function inventory(
         .length === 1,
   );
   const balance = await get("user/balance");
-  assert(
-    balance.is_available === true &&
-      Array.isArray(balance.balance_infos) &&
-      balance.balance_infos.length === 1,
+  assert(balance.is_available === true && Array.isArray(balance.balance_infos));
+  // A funded CNY wallet can be listed alongside an empty USD wallet.
+  const wallets = balance.balance_infos.filter(
+    (w: { currency: string }) => w.currency === "CNY",
   );
-  const { currency, total_balance: value } = balance.balance_infos[0];
+  assert.equal(wallets.length, 1);
+  const { currency, total_balance: value } = wallets[0];
   assert(
     currency === "CNY" &&
       typeof value === "string" &&
@@ -123,8 +134,6 @@ export function approveCanary(
   return provision(spend, record, account, key, proposal(record.effort), 2);
 }
 
-// Projects can be staged while paused. An operator must separately attest
-// the completed inspection on the SAME accounts before any project release.
 export function projectPlan(spend: Spend, key: string, attempts: number) {
   assert(Number.isSafeInteger(attempts) && attempts >= 1 && attempts <= 9);
   const { request, profile } = draft(spend.db, key);
@@ -140,37 +149,57 @@ export function projectPlan(spend: Spend, key: string, attempts: number) {
     attempts,
     providers: [models.astra, models.sol, models.flash],
     calls: projectCalls(attempts),
-    flashCalls: 3 + 3 * attempts,
+    flashCalls: flashCalls(attempts),
   };
 }
 
-export function approveProject(
+// The first Astra start binds a deliberate, persisted project request to the
+// checked accounts. No model payload, credential or funding assertion from HTTP.
+export async function bindProject(
   spend: Spend,
-  record: Approval & {
-    attempts: number;
-    inspection: string;
-    plan: ReturnType<typeof projectPlan>;
-  },
+  task: string,
   account: string,
   key: string,
+  transport: typeof fetch = fetch,
 ) {
-  const plan = projectPlan(spend, record.scope, record.attempts);
-  assert.deepEqual(record.plan, plan);
-  assert(record.effort === plan.effort);
-  const proof = spend.db.one(
-    `SELECT 1 FROM development d JOIN provider_approval p ON p.task=d.id
-    WHERE d.id=? AND d.state='inspected' AND p.account=? AND p.flash=?
-    AND (SELECT count(*) FROM native_sends s JOIN native_usage u USING(message) WHERE s.task=d.id AND s.account=p.account)=6
-    AND (SELECT count(*) FROM liability l WHERE l.run=d.id AND l.usage IS NOT NULL AND l.actual IS NOT NULL)=2`,
-    record.inspection,
-    account,
-    hash(key),
-  );
-  assert(
-    proof,
-    "complete the same-account inspection and reconcile its charges first",
-  );
-  return provision(spend, record, account, key, plan, plan.flashCalls);
+  const db = spend.db;
+  const check = () => {
+    const r = permitted(spend, task);
+    const row = db.one(
+      "SELECT scope,policy FROM development JOIN allowances USING(id) WHERE id=?",
+      task,
+    )!;
+    const plan = projectPlan(spend, String(row.scope), projectAttempts);
+    const a: Allowance = JSON.parse(String(row.policy));
+    assert(
+      a.approval === "owner/run/" + task &&
+        a.calls === plan.calls &&
+        a.flashCalls === plan.flashCalls &&
+        a.fen === null,
+    );
+    assert(
+      plan.effort === r.effort &&
+        plan.objective === r.objective &&
+        plan.criteria === r.criteria,
+    );
+    assert(!db.one("SELECT 1 FROM provider_approval WHERE task=?", task));
+  };
+  check();
+  assert(/^[a-f0-9]{64}$/.test(account));
+  const snapshot = await inventory(spend, key, transport).catch((e) => {
+    if (e instanceof RouteFailure) throw e;
+    throw new RouteFailure("Flash model or available CNY balance unverified");
+  });
+  db.tx(() => {
+    check();
+    db.run(
+      "INSERT INTO provider_approval VALUES(?,?,?,?)",
+      task,
+      account,
+      hash(key),
+      JSON.stringify({ method: "oauth", inventoryAt: snapshot.at }),
+    );
+  });
 }
 
 function provision(

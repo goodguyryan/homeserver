@@ -1,13 +1,16 @@
 # Managed provider service
 
-The Development tab at `/managed/` supports the two-file inspection and pinned engineering projects. Keep both admissions paused for rollout. A Git review, an account login and a live test approval are separate actions.
+## Run a project
 
-## Try the engineering workflow while paused
+1. Sign in as the owner at `/managed/` and open **Development**. Choose a registered Git project and commit, select Astra effort, then describe the change and any acceptance criteria. **Use port validation example** fills in a goal for the bundled project.
+2. Read the selected paths, Node test, recipients and limits. Astra and Sol use the dedicated ChatGPT subscription. OpenAI receives the goal, criteria, paths and evidence including the proposed diff. Paid DeepSeek Flash workers receive scoped source, goal, candidate and check evidence. The test script stays in the workspace. No Pro or paid OpenAI fallback is configured.
+3. **Save draft** stores the scope without starting work. Loading a draft, pressing Enter in the form, refreshing and reconnecting cannot submit it. **Run live** enables the shared worker pool and commits a single scoped task. The server derives the grant and checks the dedicated connections. Only one project runs at a time. No separate inspection, receipt count, operator approval or manual funding record is needed.
+4. Watch **Live requests** for the task ID, workers, checks, independent review, Sol summary and Astra decision. You may disconnect. Open the same page again to see progress. An identical revision, objective, criteria and effort returns the existing task. To submit a different task, change the scope and deliberately click **Run live** again.
+5. After acceptance, download `candidate.diff` and `PR.md` from the task. Verify the candidate digest matches the tests, review and fresh replay. Review and merge separately. The service never pushes the patch.
 
-1. Choose `port-loader` in Development. The first start seeds a synthetic Git snapshot with two editable files and a separate test. Choose an effort, use the example or type a request in plain language, then select **Save for approval**. This stores the objective, acceptance criteria and scope on the server without sending any prompts.
-2. Reopen the page. Load the saved request. Changing the effort or text creates a different scope. Live submission stays disabled without a matching approval. The inspection remains a separate read-only profile.
-3. For the first live run, complete the inspection procedure below. Before any project run, confirm the inspection on the same accounts has six native usage records, two settled Flash responses and no unknown liability. Review the exact project plan and obtain separate disclosure and inference approval.
-4. After approval, load the request, check scope and recipients, and submit once. A reconnect should show the same task and worker IDs. A clarification requires a revised request. After acceptance, download `candidate.diff` and `PR.md` and review the digest, tester and reviewer verdicts and fresh test replay. Nothing writes to the source checkout or publishes the change.
+The server grants 30 minutes, up to nine attempts across at most three developers, at most 78 model calls total and at most 30 Flash calls. Each worker has its own session. The pool has 20 GB with 2 GB and 4 GB reservations. No monthly or per-run spending cap applies to owner projects. Anyone with the owner login can incur charges. Restrict access accordingly.
+
+**Cancel** stops one task. **Pause sends** blocks further sends and new launches until **Resume live**. Resume does not restart prior tasks. **Emergency disable** persists across restarts and cannot be cleared from the UI. Wait for worker releases before rolling back. Cancelled or interrupted calls can still cost money.
 
 ## Before rollout
 
@@ -17,9 +20,11 @@ The trusted sender needs read/write access to the existing controller database, 
 
 ## After owner merge
 
-1. Check the actual Argo revision and readiness. Run the managed preflight and then the existing two-node network check using the verified admin host and explicit context. Confirm the controller and sender are co-located, the original claims and ordinary session are intact, the provider account claim is bound, both admissions are paused, the queue is empty and the worker quota is clear. Inspect all unresolved holds. Run one controlled scripted greeting regression only after these checks. Verify the original history and pause again.
-2. The sender's local `probe low` reports the profile hash, selected connection fingerprints and eligibility. The absence of credentials is expected at first. A ready pod proves only the SDK and guard can communicate. It cannot establish paid or subscription entitlement.
-3. If this dedicated account is new, the owner must sign in to ChatGPT on the dedicated server and provision a DeepSeek key there. Keep credentials and login codes out of chat, Git and captured logs. Do not import the ordinary OpenCode credentials.
+Verify Argo sync and health at the human-approved merge revision, the five managed image references, all retained claims, ordinary chat, the controller and sender on the same node, worker quota and isolation. Check the queue, active tasks, holds and reservations before making any new request. Do not repeat a sent call to recover missing evidence. Use the managed preflight and existing network check during a drained rollout.
+
+## Dedicated account setup
+
+Skip this section for a configured server. The dedicated OpenCode home is independent of ordinary chat. Login and key provisioning happen once, outside a task. Keep login codes and credentials out of chat, Git and logs.
 
 Run the following on the verified admin host only. The login uses the installed CLI's ChatGPT device method and the dedicated server's loopback address. The CLI prints a private one-time login code in the interactive terminal.
 
@@ -54,15 +59,11 @@ managed_sender probe low
 managed_sender audit
 ```
 
-The specific command `managed_sender inventory` performs authenticated read-only GETs to the [models](https://api-docs.deepseek.com/api/list-models/) and [balance](https://api-docs.deepseek.com/api/get-user-balance/) endpoints. It verifies the exact Flash ID and available CNY funding. A private balance snapshot is retained in SQLite. A balance change alone cannot establish individual charges. No startup, readiness, ordinary preflight or web request invokes this command.
+Use `managed_sender probe high` for a local route check and `managed_sender inventory` for read-only [model listing](https://api-docs.deepseek.com/api/list-models/) and [balance](https://api-docs.deepseek.com/api/get-user-balance/) checks. The sender performs the latter checks when binding the first principal of an owner task. It accepts one available, positive CNY wallet alongside other currency rows. The OAuth model can repeat the exact subscription URL and the bundled integration headers. The final request guard still verifies the actual route and binding before each release. A connection check alone cannot establish model entitlement or a successful inference.
 
-## Activation remains a separate decision
+## Usage and reconciliation
 
-Before requesting approval, verify active ChatGPT entitlement for both models, selected effort, the account fingerprints, Flash funding and sharing, pending liabilities, other usage and [current CNY pricing](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/). The configured upper rates are at least 200 and 800 fen per million tokens for uncached input and output. A full-context reservation at these rates covers 1,048,576 input and 4,096 output tokens, rounded up to 213 fen per Flash call. Two calls reserve at most 426 fen at these rates. There is no monthly Flash cap. No paid OpenAI fallback, Pro, external tools or project data are permitted.
-
-Only after specific human approval, a trusted operator can submit a private JSON record on standard input to `managed_sender approve low`. No web setter exists. The record must carry the exact plan fields from the probe, the matching OpenAI account and Flash fingerprints, an approval reference, verified entitlement evidence, UTC epoch millisecond start and end, and the owner's chosen run limit in fen or explicit null. The nested funding record requires the Singapore month, CNY currency, confirmed isolation, reconciliation reference and expiry, current peak prices and price expiry. See `authority.ts` and `spend.ts` for the exact schema. The command repeats account checks before atomically creating the grant. Do not store the record in this repository. Never use a demonstration record as consent.
-
-With the worker pool enabled and the matching approval active, submit the fixed inspection in Development. Use the approved effort. Expected maximums are five Astra decisions including planning, one Sol consolidation and two Flash reads. Astra must get the verified port mismatch and two citations without the raw worker reports. There must be no patch or project execution. Check the native and Flash receipts, pod identities, releases and provider-side billing. Pause the worker pool separately. Use `managed_sender pause` to stop admissions and `managed_sender audit` for private evidence. The UI also supports cancellation and emergency disable. Only settle paid requests against authoritative per-request records using `managed_sender settle` with id, integer fen and receipt on stdin. Unknown bills remain reserved. Do not reissue a missing result.
+The Development page shows observed usage and separates settled CNY from unresolved reservations. See `managed_sender audit` for private evidence. The conservative reserve uses 1,048,576 input and 4,096 output tokens at 200 and 800 fen per million, rounded up to 213 fen per Flash call. Check [current pricing](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) when maintaining these rates. A hold is not a bill. Use `managed_sender settle` with the request id, integer fen and authoritative receipt on stdin only when those records exist. Token counts and balance changes cannot settle a request. Pending holds stay recorded across runs.
 
 ## Register a reviewed project
 
@@ -74,22 +75,10 @@ node dist/pack.js "$bundle" git "$repo" "$checkout" "$commit" "$test" "$source1"
 
 The second source is optional. The supported profile contains one or two regular UTF-8 source files with LF endings, up to 8192 bytes combined as JSON, and one reviewed, self-contained `.test.mjs` file up to 8192 bytes. Supply the full commit SHA. Check the selected bytes for sensitive information before transfer. Only the selected blobs are included. Uncommitted changes, Git history and credentials stay outside the bundle. This first runner supports Node tests with built-in dependencies, no package installation or arbitrary command. The isolated tester runs with a five-second limit and bounded output. A missing dependency fails the check.
 
-While paused, on the verified admin host with private access to the approved bundle, run `managed_sender register < "$bundle"`. Verify the returned snapshot hash against the preparation output. The same repository and revision cannot be rebound to different files. The private database retains project inputs and run evidence. Keep its storage and backups private.
-
-## Review one project request
-
-Use the saved scope from Development and the approved number of attempts, from one through nine. The following local operation reads the proposal and creates no grant.
-
-```sh
-printf '{"scope":"%s","attempts":%d}\n' "$scope" "$attempts" | managed_sender project-plan
-```
-
-Review the complete plan. Flash receives the objective, criteria, scoped source, candidate and check evidence. Sol receives findings, patch and check evidence. Astra receives the plan, authorisation proposals and consolidated evidence. The test script stays out of model prompts. One attempt allows at most 20 total calls including at most six Flash calls. A second attempt brings those maxima to 27 and nine. Use current verified pricing and the exact plan for the run ceiling.
-
-Only after explicit approval, supply `managed_sender approve-project "$effort"` with a private JSON record on stdin. Use the same verified account, funding, validity window and approval fields as the inspection. Copy the exact project plan into `plan`, copy its `scope`, `effort`, `providers`, `calls` and `attempts` to the top level, and include the reconciled inspection task ID in `inspection`. The sender rejects drift or missing proof. Approval alone never submits a request. After the task, confirm the sender paused and pause the shared worker pool separately.
+On the verified admin host with private access to the approved bundle, run `managed_sender register < "$bundle"`. Verify the returned snapshot hash against the preparation output. The same repository and revision cannot be rebound to different files. The private database retains project inputs and run evidence. Keep its storage and backups private.
 
 ## Recovery
 
-The Development view shows a matching unused inspection grant only for its selected effort, files, revision and objective. The shared worker pool must also be available. An empty grant list during an active request is expected. Find the existing task after reconnecting. Use the task's observed response counts and the sender audit to investigate a missing reply. A release with no observed tokens can still leave a financial obligation. The worker peak is computed from overlapping reservations, and the elapsed time ends at the terminal controller decision, before final pod cleanup.
+Use the task ID to find progress and check the displayed provider error or failed stage. A guard refusal, HTTP error or timeout can leave a missing reply. A stopped task never restarts on reload. Reconcile it before considering another deliberate submission.
 
 On an interruption inspect the durable development, provider_queue, native_sends, native_usage, canary_wire and liability records before taking any action. A claimed request is never dequeued twice. Sender restart pauses admissions and fences unfinished jobs. Cancellation cannot erase sent costs. If the rollout degrades service, pause admissions, drain and verify the queue, keep the ledger and all three claims, then revert the deployment through human-reviewed GitOps to the previous controller, worker, admission and provider pins. The managed account claim carries prune and deletion protection. For a digest-only rollback, retain the provider deployment and policy. Verify the running digests, service health, disabled admissions and ledger after sync.

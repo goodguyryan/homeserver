@@ -4,7 +4,12 @@ import { canary, canaryObjective } from "./candidate.js";
 import { Desk } from "./desk.js";
 import { scope, attemptLimit, draft, type Request } from "./profiles.js";
 import type { Fleet } from "./fleet.js";
-import { managedTurn, mediated, type FlashSender } from "./inference.js";
+import {
+  managedTurn,
+  RouteFailure,
+  mediated,
+  type FlashSender,
+} from "./inference.js";
 import { model } from "./server.js";
 import type { Runner, Worker } from "./runner.js";
 import type { Spend } from "./spend.js";
@@ -176,7 +181,7 @@ export function managedDesk(fleet: Fleet) {
 export class Sender {
   constructor(
     readonly spend: Spend,
-    private principals: (task: string) => Runner,
+    private principals: (task: string) => Runner | Promise<Runner>,
     private flash: Pick<FlashSender, "managed">,
   ) {
     queue(spend);
@@ -215,7 +220,7 @@ export class Sender {
       let answer: Answer;
       if (start) {
         assert(id === "start/" + w.id);
-        await this.principals(task).start(w);
+        await (await this.principals(task)).start(w);
         answer = { id: w.id, text: "ready" };
       } else {
         assert(item.op === "turn");
@@ -231,7 +236,7 @@ export class Sender {
         if (w.role !== "astra" && w.role !== "sol") {
           answer = await this.flash.managed(w, id, prompt);
         } else {
-          const runner = this.principals(task);
+          const runner = await this.principals(task);
           await runner.followUp(w, id, prompt);
           answer = await runner.result(w, id);
         }
@@ -251,14 +256,32 @@ export class Sender {
           ).changes,
         );
       });
-    } catch {
+    } catch (error) {
       db.tx(() => {
+        const role = db.one(
+          "SELECT role FROM workers WHERE id=?",
+          session,
+        )?.role;
+        if (
+          db.one("SELECT 1 FROM sqlite_master WHERE name='development_errors'")
+        )
+          db.run(
+            "INSERT OR IGNORE INTO development_errors VALUES(?,?)",
+            task,
+            error instanceof RouteFailure
+              ? error.message
+              : String(role) +
+                  " " +
+                  item.op +
+                  " failed validation or timed out",
+          );
         db.run(
           "UPDATE provider_queue SET state='blocked' WHERE id=? AND state='sending'",
           id,
         );
         this.spend.cancel(task);
-        this.spend.stop("paused");
+        if (!db.one("SELECT 1 FROM inference_policy WHERE state='owner'"))
+          this.spend.stop("paused");
       });
     }
     return true;

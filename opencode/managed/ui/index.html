@@ -27,7 +27,7 @@
           <form id="request">
             <div>
               <label
-                >Approved repository and revision
+                >Git project and revision
                 <select id="profile" required></select
               ></label>
               <label
@@ -61,22 +61,16 @@
               ></textarea>
             </label>
             <p id="recipients">
-              Save a request privately on this server for approval. Saving sends
-              nothing to providers. On live submission, OpenAI receives the
-              objective, criteria, file paths, worker findings, diff and check
-              evidence for Astra and Sol. DeepSeek receives the objective,
-              criteria, scoped files, proposed changes and check results. The
-              test script stays in the isolated workspace.
+              Saving a draft stays private. Run live enables the shared worker
+              pool. Astra and Sol use your ChatGPT subscription for planning,
+              decisions and evidence review. Paid DeepSeek Flash workers receive
+              the goal, criteria, selected source, proposed changes and check
+              results. The test script stays in the isolated workspace.
             </p>
             <p id="permission" role="status"></p>
-            <button type="button" id="startPool" hidden>
-              Enable shared worker pool
-            </button>
             <div>
-              <button id="saveRequest" type="button" hidden>
-                Save for approval
-              </button>
-              <button id="submitLive" disabled>Submit live request</button>
+              <button id="saveRequest" type="button" hidden>Save draft</button>
+              <button type="button" id="submitLive" disabled>Run live</button>
             </div>
           </form>
           <p role="status" id="message"></p>
@@ -85,6 +79,7 @@
         <div>
           <h2>Live requests</h2>
           <button id="pauseLive">Pause sends</button
+          ><button id="resumeLive" hidden>Resume live</button
           ><button id="kill">Emergency disable</button>
         </div>
         <section id="requests"></section>

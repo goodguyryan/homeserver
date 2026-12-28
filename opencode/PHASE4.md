@@ -1,5 +1,15 @@
 # Managed OpenCode Phase 4
 
+## Current hosted project workflow
+
+The [provider runbook](deploy/provider.md) supersedes the approval and inspection instructions in the historical entries below. A deliberate authenticated **Run live** action issues a single task-bound grant for a registered Node project. Drafts and reconnects are inert. Every project uses the dedicated subscription and paid Flash through the sender, with the existing independent review and test replay. Human review is required for deployment and for generated patches.
+
+The pre-rollout check at `4fefd54` found both OAuth models listed and the Flash key mounted. The old eligibility check rejected the integration's repeated subscription URL and model headers. The balance check rejected multiple currency rows. The new checks retain the exact destination and select a single funded CNY wallet. These observations do not establish a live model response.
+
+[The managed image build](https://github.com/goodguyryan/homeserver/actions/runs/52223587015) passed 35 offline container checks and three isolated project runs. GHCR verified source `549ab1a0010405a8ec926d0644cdd77277937c9a`, digest `sha256:fadff4086cd5bdba8127465e47646f2c2dc174668c602c368d657672d6612ec5`, linux/amd64 and UID/GID 1000. Five watched managed pins change. Ordinary chat and its storage are unchanged. To roll back, drain and revert the managed pins through GitOps to the PR 25 image. Preserve all claims and the ledger.
+
+## Implementation history
+
 **27 December 2026 · [PR 24](https://github.com/goodguyryan/homeserver/pull/24) merged at `6bfa6c7cb923c754a772341d95e3927abdca3265`.** Scope ends at 4.4. Preserve ordinary chat, private routing, data claims, fixture history and the scripted regression. No model substitution, Pro, publication of generated code or automatic merge.
 
 ## Hosted regression after PR 24

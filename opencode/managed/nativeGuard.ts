@@ -9,6 +9,7 @@ export const guardRPC = {
     ready: { input: string, output: string },
     submit: { input: string, output: string },
     receipt: { input: string, output: string },
+    failure: { input: string, output: string },
   },
   events: {},
 } as const;
@@ -144,6 +145,7 @@ export function nativeGuard(fixture?: string, release?: Release) {
         ticket: Ticket;
         state: "armed" | "checking" | "sent" | "answered" | "denied";
         wire?: string;
+        status?: number;
       };
       const turns = new Map<string, Turn>();
       const used = new Set<string>();
@@ -204,6 +206,7 @@ export function nativeGuard(fixture?: string, release?: Release) {
       });
       await ctx.session.hook("http.response", (e) => {
         const turn = turns.get(e.sessionID);
+        if (turn?.state === "sent") turn.status = e.response.status;
         if (turn)
           turn.state =
             turn.state === "sent" &&
@@ -245,6 +248,12 @@ export function nativeGuard(fixture?: string, release?: Release) {
           });
           valid(result.id === t.id);
           return t.id;
+        },
+        async failure(raw) {
+          const { session, id } = JSON.parse(raw),
+            turn = turns.get(session);
+          valid(turn && turn.ticket.id === id);
+          return turn.status ? "HTTP " + turn.status : turn.state;
         },
         async receipt(raw) {
           const { session, id } = JSON.parse(raw),

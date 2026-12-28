@@ -29,7 +29,7 @@ export function scope(r: Request, p: Profile) {
 }
 
 // Only the local operator can import repository bytes. A browser can save a
-// proposed objective but never choose a test command, install files or grant it.
+// proposed objective but never choose a test command or install files.
 export function catalog(db: Store) {
   db.db
     .exec(`CREATE TABLE IF NOT EXISTS project_profiles(repo TEXT,base TEXT,profile TEXT NOT NULL,PRIMARY KEY(repo,base));
@@ -70,7 +70,11 @@ export function register(db: Store, p: Profile) {
   validateProfile(p);
   catalog(db);
   db.tx(() => {
-    assert(db.one("SELECT 1 FROM inference_policy WHERE state='paused'"));
+    assert(
+      db.one(
+        "SELECT 1 FROM inference_policy WHERE state IN ('paused','suspended','owner')",
+      ),
+    );
     const existing = db.one(
       "SELECT profile FROM project_profiles WHERE repo=? AND base=?",
       p.repo,
@@ -121,6 +125,8 @@ export function draft(db: Store, key: string) {
   return { request: r, profile };
 }
 
+export const projectAttempts = 9;
+export const flashCalls = (n: number) => 3 + 3 * n;
 export function projectCalls(n: number) {
   assert(Number.isSafeInteger(n) && n >= 1 && n <= 9);
   return 10 + Math.ceil(n / 3) + 7 * n + 2;

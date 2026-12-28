@@ -30,7 +30,7 @@ export function month(now: number, zone: string) {
     .map((k) => parts.find((p) => p.type === k)!.value)
     .join("-");
 }
-// Provisioned only by a trusted operator after reconciliation. No HTTP setters.
+// The server derives project limits. The browser cannot supply a policy.
 export type Allowance = {
   id: string;
   kind: "managed" | "benchmark";
@@ -43,6 +43,7 @@ export type Allowance = {
   // their exact ceiling, including zero. Missing amounts are never unlimited.
   fen: number | null;
   approval: string;
+  flashCalls?: number;
 };
 export type Funding = {
   zone: string;
@@ -126,9 +127,10 @@ export class Spend {
       JSON.stringify(a),
     );
   }
-  stop(mode: "paused" | "disabled") {
+  stop(mode: "paused" | "suspended" | "disabled") {
     this.db.run(
-      "UPDATE inference_policy SET state=? WHERE state!='disabled'",
+      "UPDATE inference_policy SET state=? WHERE state!='disabled' AND (state!='suspended' OR ?='disabled')",
+      mode,
       mode,
     );
   }
@@ -160,13 +162,17 @@ export class Spend {
     const reason =
       policy.state === "disabled"
         ? "Emergency disable"
-        : !reconciled
-          ? "Funding unverified"
-          : funding.priceUntil <= now
-            ? "Pricing expired"
-            : policy.state !== "ready"
-              ? "Paused"
-              : null;
+        : policy.state === "suspended"
+          ? "Paused"
+          : policy.state === "owner"
+            ? null
+            : !reconciled
+              ? "Funding unverified"
+              : funding.priceUntil <= now
+                ? "Pricing expired"
+                : policy.state !== "ready"
+                  ? "Paused"
+                  : null;
     return { period, actual, held, flashMonthlyLimitFen: null, reason };
   }
   active(id: string) {
@@ -178,6 +184,11 @@ export class Spend {
     const a: Allowance = JSON.parse(String(row.policy)),
       now = this.clock();
     const { reason } = this.status(now);
+    if (
+      !!a.flashCalls !==
+      !!this.db.one("SELECT 1 FROM inference_policy WHERE state='owner'")
+    )
+      return false;
     return a.start <= now && now < a.end && !reason;
   }
   totals(run: string) {
@@ -203,15 +214,20 @@ export class Spend {
     const deadline = this.db.tx(() => {
       const now = this.clock();
       const policy = this.db.one(
-        "SELECT funding FROM inference_policy WHERE state='ready'",
+        "SELECT state,funding FROM inference_policy WHERE state IN ('ready','owner')",
       );
       const row = this.db.one(
         "SELECT policy FROM allowances WHERE id=? AND cancelled=0",
         i.run,
       );
       assert(policy && row, "paused or unapproved");
-      const f: Funding = JSON.parse(String(policy.funding)),
-        a: Allowance = JSON.parse(String(row.policy));
+      const a: Allowance = JSON.parse(String(row.policy));
+      const owner = policy.state === "owner";
+      assert(owner === !!a.flashCalls);
+      const f: Funding | null = owner
+        ? null
+        : JSON.parse(String(policy.funding));
+      const period = month(now, "Asia/Singapore");
       assert(
         a.scope === i.scope &&
           a.effort === i.effort &&
@@ -224,9 +240,11 @@ export class Spend {
       assert(
         now >= a.start &&
           now < a.end &&
-          now < f.validUntil &&
-          now < f.priceUntil &&
-          month(now, f.zone) === f.period,
+          (owner ||
+            (f &&
+              now < f.validUntil &&
+              now < f.priceUntil &&
+              period === f.period)),
         "stale authority",
       );
       const paid = ["developer", "tester", "reviewer", "flash"].includes(
@@ -258,11 +276,13 @@ export class Spend {
       // OpenCode wire route. Keep subscription dispatch sealed until it can.
       assert(paid, "native subscription transport not attested");
       // Reserve full context at cache-miss peak. No tokenizer estimate or cache discount.
-      const held = integer(this.maximum(f));
+      const held = integer(
+        f ? this.maximum(f) : upperFen(1048576, outputLimit, 200, 800),
+      );
       const r = this.totals(i.run);
       assert(!this.status(now).reason, "inactive funding");
       assert(
-        r.calls < a.calls &&
+        r.calls < (a.flashCalls ?? a.calls) &&
           (a.fen === null || held <= integer(a.fen) - r.actual - r.held),
         "limit",
       );
@@ -270,13 +290,13 @@ export class Spend {
         "INSERT INTO liability VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL,'uncertain',NULL)",
         i.id,
         i.run,
-        f.period,
+        period,
         now,
         JSON.stringify(i),
         JSON.stringify(route),
         held,
       );
-      return Math.min(a.end, f.validUntil, f.priceUntil);
+      return f ? Math.min(a.end, f.validUntil, f.priceUntil) : a.end;
     });
     const remaining = deadline - this.clock();
     assert(remaining > 0);
@@ -284,7 +304,12 @@ export class Spend {
   }
   observe(
     id: string,
-    usage: { input: number; output: number; providerID: string },
+    usage: {
+      input: number;
+      output: number;
+      providerID: string;
+      cacheHit?: number;
+    },
   ) {
     integer(usage.input);
     integer(usage.output);
