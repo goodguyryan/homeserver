@@ -29,6 +29,12 @@ test("subscription metadata fails closed on transport or model overrides, even a
   };
   const variant = { id: "medium", settings: {} as Record<string, string> };
   const credential = { type: "credential", method: "oauth" };
+  const modelSettings = { baseURL: settings.baseURL };
+  const headers: Record<string, string> = {
+    originator: "opencode",
+    "chatgpt-account-id": "private",
+    "x-codex-beta-features": "private",
+  };
   const api = {
     server: { info: async () => ({ version: "2.6.1" }) },
     provider: { list: async () => ({ data: [{ id: "openai", settings }] }) },
@@ -44,6 +50,8 @@ test("subscription metadata fails closed on transport or model overrides, even a
           modelID: id,
           providerID: "openai",
           enabled: true,
+          settings: modelSettings,
+          headers,
           cost: [],
           variants: [variant],
         })),
@@ -63,6 +71,13 @@ test("subscription metadata fails closed on transport or model overrides, even a
       good[1].routeMatches &&
       good.every((p) => !p.attested),
   );
+  assert(!JSON.stringify(good).includes("private"));
+  modelSettings.baseURL = "https://api.openai.com/v1";
+  assert((await inspect()).every((p) => !p.routeMatches));
+  modelSettings.baseURL = settings.baseURL;
+  headers.Authorization = "forbidden";
+  assert((await inspect()).every((p) => !p.routeMatches));
+  delete headers.Authorization;
   variant.settings.baseURL = "https://example.invalid";
   assert(!(await inspect())[0].routeMatches);
   delete variant.settings.baseURL;

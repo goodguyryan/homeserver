@@ -398,7 +398,10 @@ test("Flash inventory checks the exact account model and CNY without inference, 
     assert.equal(url, "https://api.deepseek.com/user/balance");
     return Response.json({
       is_available: true,
-      balance_infos: [{ currency, total_balance: amount }],
+      balance_infos: [
+        { currency: "USD", total_balance: "0.00" },
+        { currency, total_balance: amount },
+      ],
     });
   };
   const report = await inventory(spend, "fake", get);

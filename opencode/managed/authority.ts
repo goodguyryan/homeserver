@@ -68,12 +68,13 @@ export async function inventory(
         .length === 1,
   );
   const balance = await get("user/balance");
-  assert(
-    balance.is_available === true &&
-      Array.isArray(balance.balance_infos) &&
-      balance.balance_infos.length === 1,
+  assert(balance.is_available === true && Array.isArray(balance.balance_infos));
+  // A funded CNY wallet can be listed alongside an empty USD wallet.
+  const wallets = balance.balance_infos.filter(
+    (w: { currency: string }) => w.currency === "CNY",
   );
-  const { currency, total_balance: value } = balance.balance_infos[0];
+  assert.equal(wallets.length, 1);
+  const { currency, total_balance: value } = wallets[0];
   assert(
     currency === "CNY" &&
       typeof value === "string" &&
