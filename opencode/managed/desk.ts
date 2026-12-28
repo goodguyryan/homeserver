@@ -30,6 +30,7 @@ type Assignment = {
 };
 export class Desk {
   readonly spend: Spend;
+  private running = new Set<string>();
   private get approved(): Assignment[] {
     if (!this.projectRunner) return this.fixed;
     const runner = this.projectRunner;
@@ -435,6 +436,14 @@ export class Desk {
       const id = String(row.id);
       if (Date.now() >= JSON.parse(String(row.policy)).end)
         this.close(id, "expired");
+      // Sender cancels the allowance before the waiting relay reads the
+      // failure. Let that runner close as blocked before offering recovery.
+      // After a restart there is no local waiter, so stop as usual.
+      else if (
+        this.running.has(id) &&
+        db.one("SELECT 1 FROM development_errors WHERE id=?", id)
+      )
+        continue;
       else if (
         !this.spend.active(id) ||
         !this.fleet.ready ||
@@ -465,21 +474,24 @@ export class Desk {
       ).changes
     )
       return;
-    this.run(r, a).catch(() => {
-      const last = db.one(
-        "SELECT key FROM turns WHERE task=? ORDER BY rowid DESC LIMIT 1",
-        r.id,
-      );
-      if (last && /^[a-z0-9_/-]{1,100}$/.test(String(last.key)))
-        db.run(
-          "INSERT OR IGNORE INTO development_errors VALUES(?,?)",
+    this.running.add(r.id);
+    this.run(r, a)
+      .catch(() => {
+        const last = db.one(
+          "SELECT key FROM turns WHERE task=? ORDER BY rowid DESC LIMIT 1",
           r.id,
-          "Stopped at " +
-            last.key +
-            ". Check the provider evidence and worker status.",
         );
-      this.close(r.id, "blocked");
-    });
+        if (last && /^[a-z0-9_/-]{1,100}$/.test(String(last.key)))
+          db.run(
+            "INSERT OR IGNORE INTO development_errors VALUES(?,?)",
+            r.id,
+            "Stopped at " +
+              last.key +
+              ". Check the provider evidence and worker status.",
+          );
+        this.close(r.id, "blocked");
+      })
+      .finally(() => this.running.delete(r.id));
   }
   private async run(r: Request, a: Assignment) {
     const target = a.runner(r),
