@@ -14,6 +14,12 @@ The server grants 30 minutes, up to nine attempts across at most three developer
 
 If a blocked project shows **Resume live from Astra’s saved plan**, the original plan was sent and no later turn or Flash charge was recorded. Confirm once to check that answer against the original account, session, prompt and send record. This opens a fresh 30-minute window on the same task with unchanged call and attempt limits. An unverifiable answer stops the task. Refreshing, restarting and clicking **Run live** on the same scope never trigger recovery.
 
+The composer keeps unsent goals and criteria separate for each project and revision while the tab is open. Use **Save draft** to retain them across reloads.
+
+When Sol reports conflicting findings, Astra must state a resolution tied to those findings before the developer can be authorized. A stop, missing response or mismatched reference blocks the task. A tester or reviewer may return a single evidence hash directly or in a one-item list. The gate still checks the exact log or patch digest, worker, task, attempt and revision. Sol sees the original report.
+
+For older blocked requests, **Ask Astra to resolve disagreement** offers a separate decision after an empty response to a conflicting brief. **Continue from verified test evidence** rechecks a passing first attempt that stopped on the single-hash representation. Both require owner confirmation, keep earlier sends and limits, and open one fresh 30-minute window. Neither action accepts a patch. If the project and goal do not match, correct the goal before running it. Never resubmit an uncertain send.
+
 ## Before rollout
 
 Review the rendered changes against main. The existing controller, worker environment and admission image must all use the same new digest as the installer and sender. The ordinary OpenCode manifest stays byte-identical. The separate CLI uses its existing pinned 2.6.1 image. The additional deployment has no Service, Ingress or service account token. Its policy denies inbound network traffic and permits cluster DNS and public IPv4 HTTPS. It does not provide a DNS name allowlist. The sender fixes the DeepSeek destinations. The plugin checks the exact ChatGPT responses URL and primary request. No worker or controller egress is added.
