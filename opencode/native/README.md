@@ -1,19 +1,19 @@
 # Phase 4A · Native OpenCode investigation
 
-**Decision: works for the trusted sample with a loaded project plugin.** The same hosted 2.6.1 chat API completed two investigations with different selected primary models. Native permissions alone let a model finish without ever calling an explorer. The project plugin guards the response and disables all other model tools. No fork, new provider, frontend, public route or change to the ordinary StatefulSet was required.
+**The trusted sample passed in the hosted OpenCode 2.6.1 browser UI and through its chat API.** Both paths completed investigations with Astra and Sol as selected primaries. Native permissions alone let a model finish without calling an explorer. The loaded project plugin guards the response and disables all other model tools. See the [implementation handoff and browser results](HANDOFF.md) for evidence, limits and file ownership.
 
 ## Repeat in the app
 
-The homelab operator prepares a fresh project once. Run from the repository root in a private PowerShell window with Node 22, OpenSSH, the existing SSH identity and the verified revision currently deployed by Argo. This command supplies the revision of PR 30. After a later merge use the actual synced main SHA with the same managed pins.
+The homelab operator prepares a fresh project once. Run from the repository root in a private PowerShell window with Node 22, OpenSSH, the existing SSH identity and the verified revision currently deployed by Argo. The example uses the PR 31 merge tested in the browser. After a later merge use the actual synced main SHA with the same managed pins.
 
 ```powershell
-$revision = '6948c741a2c66eeda6c08b233590c31475fe70ce'
+$revision = 'e3786ab0abae3679d0c1534188f1e76f8dfebf92'
 node opencode/native/hosted.mjs prepare $revision
 ```
 
 Preparation checks Argo, image pins, idle workers, provider inventory and the plugin. It creates a two-module Git repository under a new directory. Copy the path on the `PROJECT` line. It also shows the UTC expiry. No inference runs during preparation.
 
-1. In the existing private OpenCode app, open that exact directory. Start a new chat as **coordinator**. Pick **openai/gpt-6.3-astra** with **medium** effort. The sample accepts low, medium, high or default. Avoid the higher and persistent options that the native picker may also display.
+1. In the existing private OpenCode app, use **Choose project → Add project → Select folder** for that exact directory. Start a new chat as **Coordinator**. Pick **GPT-6.3 Astra** under OpenAI and choose **Medium** in the adjacent variant menu. Widen the browser if the effort button is missing. The sample accepts low, medium, high or default. Avoid the Fast models and the higher and persistent options the native picker may also display.
 2. Send this as ordinary chat text.
 
    > Trace how this project chooses its listening port. Find an input that behaves unexpectedly, cite the relevant code and explain what you would change.
@@ -37,7 +37,7 @@ Both answers recovered **22447** and explained why `PORT=80abc` selects **80**. 
 
 Fresh context requests reconnected to the chats. Both follow-ups answered without new grants. The greeting and edit challenge on Astra launched no workers and the files stayed unchanged. A third root got controller HTTP 409 on the used grant. The native session recorded “Delegation failed” and ended in error. Four UIDs on k8-worker1 were released. Eight Flash replies recorded usage. The final ledger had zero allocated GB, no pods remained and quota showed 0/20G for both requests and limits. Usage records do not establish settled charges.
 
-The native model switch and prompt endpoints were used. The browser reached its password screen. Clicking the selector, rendering the chat and reconnecting in the browser remain unverified. Both primaries used the same existing subscription provider. No independent second subscription provider was available in the test profile.
+The first run used the native model switch and prompt endpoints. The subsequent [browser run](HANDOFF.md) used a different sample and verified the picker, rendered replies, reloads, follow-ups and error display. Both primaries used the same existing subscription provider. No independent second subscription provider was available in the test profile.
 
 ## Where enforcement lives
 
@@ -62,7 +62,7 @@ Pop-Location
 node opencode/native/verify.mjs opencode/.private/4a-live-6948c741a2c6.log
 ```
 
-For a new authorized test, `node opencode/native/hosted.mjs live $revision` provisions its own project and spends on the sample. It refuses to overwrite that revision's log. **The recorded runs are complete. Do not resubmit them.** Use `node opencode/native/hosted.mjs status $revision` to inspect leases and usage without a model call. The browser check is the outstanding manual verification. The extra check for an overlapping steering prompt was added after the hosted run and tested locally.
+For a new authorized API test, `node opencode/native/hosted.mjs live $revision` provisions its own project and spends on the sample. It refuses to overwrite that revision's log. **The recorded runs are complete. Do not resubmit them.** Use `node opencode/native/hosted.mjs status $revision` to inspect recent leases and usage without a model call. The overlapping steering prompt guard was tested locally.
 
 ## Rollback
 
