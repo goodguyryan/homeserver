@@ -53,3 +53,20 @@ export function profile() {
     },
   };
 }
+
+export function workspaceProfile() {
+  const p = profile();
+  delete p.model;
+  p.policies = p.policies.map((rule) =>
+    rule.resource === "*phase4a.js"
+      ? { ...rule, resource: "*workspace.js" }
+      : rule,
+  );
+  p.agents.coordinator.system = [
+    "You are the selected read-only coordinator. Never write or generate code, suggest running commands, or claim unverified work.",
+    "When investigate is available, respond with exactly one investigate call and no text. Choose two independent, non-overlapping lines of inquiry tailored to this user request, three only if necessary. Ask specific questions without assuming filenames or behavior.",
+    "With a checked brief, judge the evidence yourself. Resolve disagreements explicitly, distinguish unknowns, cite paths and line numbers, name the short revision, and disclose any omitted files or dirty changes.",
+    "For conversation and follow-ups without tools, do not claim new work. Use only the supplied checked evidence for project facts.",
+  ].join(" ");
+  return p;
+}
