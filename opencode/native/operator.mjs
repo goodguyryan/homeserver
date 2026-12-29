@@ -1,0 +1,142 @@
+// Print a reviewable script for the existing private admin SSH connection.
+// No secrets are generated here. Workspace credentials stay in the cluster.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { workspaceProfile } from "./profile.mjs";
+
+const [
+  mode,
+  rev,
+  packages = join(dirname(process.execPath), "node_modules/npm/node_modules"),
+] = process.argv.slice(2);
+assert(
+  ["install", "refresh", "demo", "watch", "revise", "status"].includes(mode) &&
+    /^[a-f0-9]{40}$/.test(rev),
+);
+const read = (name) =>
+  readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r", "");
+const encode = (s) => Buffer.from(s).toString("base64");
+// Reuse the cluster identity, Argo, image, route, quota and policy preflight.
+const preflight = execFileSync(
+  process.execPath,
+  [fileURLToPath(new URL("./hosted.mjs", import.meta.url)), "preview", rev],
+  { encoding: "utf8" },
+)
+  .split("report() {")[0]
+  .replace("Phase 4A", "Phase 4B");
+console.log(preflight);
+console.log(`state=/home/opencode/.native-investigations
+report() {
+ k exec -i deploy/scripted-controller -- node --input-type=module - <<'NODE'
+import {Store} from "./dist/control.js";
+const db=new Store("/state/tasks.db");
+for(const row of db.all("SELECT n.task,n.project,n.primary_model,n.session,n.message,t.base,t.state,json_extract(n.plan,'$.tree.revision') revision FROM native_turn n JOIN tasks t USING(task) WHERE n.project IN ('retry','ms') ORDER BY n.rowid DESC LIMIT 5")){
+ console.log("RUN",JSON.stringify(row));
+ console.log("LEASES",JSON.stringify(db.all("SELECT uid,session,node,gb,phase,released,terminal FROM leases WHERE task=?",row.task)));
+ console.log("FLASH",JSON.stringify(db.all("SELECT outcome,usage IS NOT NULL as observed FROM liability WHERE run=?",row.task)));
+ console.log("EVIDENCE",JSON.stringify(db.all("SELECT key,result FROM turns WHERE task=? AND key LIKE '%/3'",row.task)));
+}
+console.log("ALLOCATED",db.one("SELECT coalesce(sum(gb),0) gb FROM leases WHERE phase NOT IN ('queued','released')").gb);
+NODE
+ w get pods -o custom-columns='POD:.metadata.name,UID:.metadata.uid'
+ w get quota worker-pool
+}`);
+if (["demo", "install", "refresh"].includes(mode)) {
+  const projects = {};
+  if (mode === "demo") {
+    for (const [name, paths] of Object.entries({
+      retry: [
+        "index.js",
+        "lib/retry.js",
+        "lib/retry_operation.js",
+        "example/dns.js",
+        "example/stop.js",
+        "License",
+        "package.json",
+      ],
+      ms: ["index.js", "license.md", "package.json"],
+    })) {
+      projects[name] = Object.fromEntries(
+        paths.map((p) => [p, readFileSync(join(packages, name, p), "utf8")]),
+      );
+      const pkg = JSON.parse(projects[name]["package.json"]);
+      assert(
+        pkg.name === name &&
+          pkg.version === (name === "retry" ? "0.12.0" : "2.1.3"),
+      );
+    }
+  }
+  const modules = {
+    "protocol.mjs": read("protocol.mjs"),
+    "plugin.mjs": read("plugin.mjs"),
+    "workspace.mjs": read("workspace.mjs").replace(
+      "../managed/dist/snapshot.js",
+      "./snapshot.mjs",
+    ),
+    "snapshot.mjs": read("../managed/dist/snapshot.js"),
+  };
+  const python = read(mode === "refresh" ? "refresh.py" : "install.py").replace(
+    "BUNDLE",
+    encode(JSON.stringify({ modules, projects, profile: workspaceProfile() })),
+  );
+  console.log(`test "$(w get quota worker-pool -o jsonpath='{.status.hard.requests\\.memory} {.status.hard.limits\\.memory} {.status.used.requests\\.memory} {.status.used.limits\\.memory}')" = '20G 20G 0 0'
+k exec deploy/scripted-controller -- node --input-type=module -e '
+ import {Store} from "./dist/control.js";
+ const db=new Store("/state/tasks.db");
+ if(!db.one("SELECT 1 FROM switch WHERE enabled=1") || db.one("SELECT 1 FROM leases WHERE released IS NULL") || db.one("SELECT 1 FROM development WHERE state IN (\\x27running\\x27,\\x27queued\\x27)") || db.one("SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state=\\x27open\\x27") || db.one("SELECT 1 FROM provider_queue WHERE state IN (\\x27queued\\x27,\\x27sending\\x27)"))process.exit(1);
+'`);
+  if (mode === "refresh")
+    console.log(
+      `k exec opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(python))}")))'`,
+    );
+  else
+    console.log(`k exec opencode-0 -- sh -ec 'test ! -e "$HOME/investigations" && test ! -e "$HOME/.native-investigations" && test "$(opencode --version)" = "opencode v2.6.1"'
+k exec deploy/scripted-controller -- node --input-type=module -e '
+ import {Store} from "./dist/control.js";
+ import {enableWorkspace} from "./dist/investigation.js";
+ const db=new Store("/state/tasks.db");
+ if(!db.one("SELECT 1 FROM switch WHERE enabled=1") || db.one("SELECT 1 FROM leases WHERE released IS NULL") || db.one("SELECT 1 FROM development WHERE state IN (\\x27running\\x27,\\x27queued\\x27)"))process.exit(1);
+ console.log(JSON.stringify(enableWorkspace(db)));
+' | k exec -i opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(python))}")))'`);
+}
+if (mode === "revise") {
+  console.log(`k exec -i opencode-0 -- python3 - <<'PY'
+from pathlib import Path
+import re, secrets, subprocess
+root=Path.home()/"investigations/retry"
+def git(*args):
+ return subprocess.check_output(["git","-c","core.hooksPath=/dev/null","-c","user.name=Investigation","-c","user.email=test@example.invalid",*args],cwd=root).decode().strip()
+assert git("rev-parse","HEAD")== (Path.home()/".native-investigations/retry.head").read_text()
+assert not git("status","--porcelain")
+f=root/"lib/retry.js"
+new="minTimeout: "+str(9000+secrets.randbelow(9000))+","
+s,n=re.subn(r"minTimeout: [0-9]+,",new,f.read_text())
+assert n==1
+f.write_text(s)
+git("commit","-qm","Adjust minimum delay","--","lib/retry.js")
+print("REVISION",git("rev-parse","HEAD"),new)
+PY`);
+}
+if (
+  mode === "refresh" ||
+  mode === "watch" ||
+  mode === "demo" ||
+  mode === "revise"
+) {
+  console.log(`last=0
+for i in {1..120}; do
+  events=$(k exec opencode-0 -- cat "$state/audit")
+  n=$(printf '%s\\n' "$events" | wc -l)
+  if [ "$n" -gt "$last" ]; then
+    printf '%s\\n' "$events" | tail -n +"$((last+1))"
+    last=$n
+    report
+  fi
+  sleep 10
+done`);
+}
+if (mode !== "install") console.log("report");

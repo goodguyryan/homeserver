@@ -4,9 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-// OpenCode's ChatGPT token-sharing integration uses the Responses URL.
-// A matching URL alone cannot distinguish subscription and API-key traffic.
-const subscription = "https://api.openai.com/v1/responses";
+import { authorize, routes, subscription } from "./protocol.mjs";
 const sol = "gpt-6.2-sol";
 const fingerprint = (m) =>
   m.providerID + "/" + m.id + "@" + (m.variant ?? "default");
@@ -25,7 +23,17 @@ const questions = {
   maxItems: 3,
 };
 const blocked = "Delegation failed. No verified brief is available.";
-const permitted = (s, hasBrief) => {
+// Leave margin below the pod's 1500 character / eight reference hard limits.
+// The signer binds the complete question and this instruction, never a
+// truncated assignment. The original tool arguments remain in native history.
+export const reportLimit =
+  "\nFinal report only: finding under 900 characters, 1-5 exact path:line citations, no ranges. Keep the key values.";
+export function assignment(question) {
+  assert(question.length + reportLimit.length <= 400);
+  return question + reportLimit;
+}
+// Historical sample policy only. Workspaces classify intent in workspace.mjs.
+const sampleIntent = (s, hasBrief) => {
   if (
     /^(hello|hi|hey|thanks|thank you|good morning|how are you)[!.? ]*$/i.test(s)
   )
@@ -45,26 +53,10 @@ const permitted = (s, hasBrief) => {
     return "followup";
   return "plan";
 };
-// Preflight the entire planning response before the app can display any text.
-// Only replay the one authorized call, dropping preambles and reasoning.
-export async function planning(response) {
-  const stream = await response.text();
-  assert(stream.length < 1048576);
-  const events = stream
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith("data:") && !l.includes("[DONE]"))
-    .map((l) => JSON.parse(l.slice(5)));
-  const completed = events.find(
-    (e) => e.type === "response.completed",
-  )?.response;
-  const calls = events.filter(
-    (e) =>
-      e.type === "response.output_item.done" && e.item.type === "function_call",
-  );
-  assert(completed?.status === "completed" && calls.length === 1);
-  const item = calls[0].item;
-  assert(item.name === "investigate" && item.call_id && item.id);
-  const { questions: q } = JSON.parse(item.arguments);
+function validate(args) {
+  const input = JSON.parse(args);
+  assert.deepEqual(Object.keys(input), ["questions"]);
+  const { questions: q } = input;
   assert(
     Array.isArray(q) &&
       [2, 3].includes(q.length) &&
@@ -72,65 +64,17 @@ export async function planning(response) {
         (x) =>
           typeof x === "string" && x.trim().length >= 10 && x.length <= 400,
       ) &&
-      new Set(q.map((x) => x.toLowerCase().replace(/[^a-z0-9]/g, ""))).size ===
-        q.length,
+      new Set(q.map((x) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")))
+        .size === q.length,
   );
-  const event = (type, data) =>
-    "event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n";
-  const base = {
-    id: completed.id,
-    model: completed.model,
-    created_at: completed.created_at,
-    object: "response",
-  };
-  const call = {
-    type: "function_call",
-    name: "investigate",
-    id: item.id,
-    call_id: item.call_id,
-    arguments: JSON.stringify({ questions: q }),
-    status: "completed",
-  };
-  const body =
-    event("response.created", {
-      response: { ...base, status: "in_progress", output: [] },
-    }) +
-    event("response.output_item.added", {
-      output_index: 0,
-      item: { ...call, arguments: "", status: "in_progress" },
-    }) +
-    event("response.function_call_arguments.delta", {
-      output_index: 0,
-      item_id: call.id,
-      delta: call.arguments,
-    }) +
-    event("response.output_item.done", { output_index: 0, item: call }) +
-    event("response.completed", {
-      response: {
-        ...base,
-        status: "completed",
-        usage: completed.usage,
-        output: [call],
-      },
-    });
-  return {
-    stream: new Response(body, {
-      headers: { "content-type": "text/event-stream" },
-    }),
-    call,
-  };
-}
 
+  return q;
+}
 export function investigationPlugin(
-  { project, secret, base, directory, audit = () => {} },
+  { project, secret, base, directory, host, audit = () => {} },
   fixture,
 ) {
-  if (fixture)
-    assert(
-      /^http:\/\/127\.0\.0\.1:\d+\/subscription\/v1\/responses$/.test(
-        fixture.url,
-      ),
-    );
+  const allowed = routes(fixture);
   const sign = (x) => createHmac("sha256", secret).update(x).digest("hex");
   return {
     id: "phase4a.native",
@@ -144,6 +88,8 @@ export function investigationPlugin(
       const same = (s) =>
         resolve(s.location.directory) === resolve(directory) && !s.parentID;
       const active = async (id, t) => {
+        t.stop?.signal.throwIfAborted();
+        if (host) assert(host.head() === t.tree.revision);
         const s = await session.get({ sessionID: id });
         assert(
           same(s) &&
@@ -154,8 +100,8 @@ export function investigationPlugin(
         const history = await session.context({ sessionID: id });
         assert(history.findLast((x) => x.type === "user")?.id === t.message);
       };
-      async function consolidate(id, reports) {
-        let sessionID = solSessions.get(id);
+      async function consolidate(id, reports, t, signal) {
+        let sessionID = host ? t.saved?.sol : solSessions.get(id);
         if (!sessionID) {
           const s = await session.create({
             location: { directory },
@@ -166,15 +112,31 @@ export function investigationPlugin(
           });
           assert(same(s) && s.agent === "sol" && s.model.id === sol);
           sessionID = s.id;
-          solSessions.set(id, sessionID);
         }
+        assert(sessionID !== id);
+        const current = await session.get({ sessionID });
+        assert(
+          same(current) &&
+            current.agent === "sol" &&
+            current.model.providerID === "openai" &&
+            current.model.id === sol,
+        );
+        solSessions.set(id, sessionID);
+        await active(id, t);
+        signal.throwIfAborted();
         const q = { sessionID },
-          input = JSON.stringify({ reports });
+          input = JSON.stringify({
+            revision: t.tree?.revision,
+            message: t.message,
+            reports: host ? host.indexReports(reports, t.tree) : reports,
+          });
         assert(!solTurns.has(sessionID));
         solTurns.set(sessionID, input);
         try {
           const user = await session.prompt({ ...q, text: input });
-          await session.wait(q, { signal: AbortSignal.timeout(90000) });
+          await session.wait(q, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
+          });
           const history = await session.context(q),
             m = history.findLast((x) => x.type === "assistant");
           assert(
@@ -187,6 +149,7 @@ export function investigationPlugin(
           const result = JSON.parse(
             text(m).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""),
           );
+          if (host) return host.checkBrief(reports, result);
           const { brief, citations, disagreements } = result;
           assert(
             typeof brief === "string" &&
@@ -222,26 +185,57 @@ export function investigationPlugin(
           t.state = "dispatch";
           assert.deepEqual(input, JSON.parse(t.call.arguments));
           await active(id, t);
-          const files = Object.fromEntries(
-            ["main.mjs", "config.mjs"].map((name) => [
-              name,
-              readFileSync(join(directory, name), "utf8"),
-            ]),
-          );
-          assert(hash(JSON.stringify(files)) === base);
+          const files =
+            t.tree?.files ??
+            Object.fromEntries(
+              ["main.mjs", "config.mjs"].map((name) => [
+                name,
+                readFileSync(join(directory, name), "utf8"),
+              ]),
+            );
+          const content = host ? host.digest(t.tree) : base;
+          assert(hash(JSON.stringify(files)) === content);
+          const signal = AbortSignal.any([
+            c.signal,
+            t.stop.signal,
+            AbortSignal.timeout(300000),
+          ]);
+          signal.throwIfAborted();
           const [primary, variant] = t.model.split("@");
           const plan = {
-            project,
+            project: t.tree?.repository ?? project,
+            ...(host
+              ? { workspace: host.workspace, tree: t.tree, issued: Date.now() }
+              : {}),
             session: id,
             message: t.message,
             call: c.id,
             primary,
             variant,
-            questions: input.questions,
-            base,
+            questions: host ? input.questions.map(assignment) : input.questions,
+            base: content,
           };
           const signature = sign(JSON.stringify(plan));
-          audit({ action: "launch", plan });
+          audit({
+            action: "launch",
+            plan: host
+              ? {
+                  ...plan,
+                  tree: undefined,
+                  revision: t.tree.revision,
+                  dirty: t.tree.dirty,
+                  omitted: t.tree.omitted,
+                }
+              : plan,
+          });
+          if (host) {
+            t.timer = setInterval(
+              () => active(id, t).catch(() => t.stop.abort()),
+              1500,
+            );
+            t.failure =
+              "Controller unreachable or worker timeout. Check the private service and worker pool.";
+          }
           const r = await fetch(
             fixture?.controller ??
               "http://scripted-controller:8082/investigate",
@@ -250,18 +244,39 @@ export function investigationPlugin(
               headers: { "content-type": "application/json" },
               redirect: "error",
               body: JSON.stringify({ plan, signature }),
-              signal: AbortSignal.any([c.signal, AbortSignal.timeout(210000)]),
+              signal: AbortSignal.any([signal, AbortSignal.timeout(210000)]),
             },
           );
           audit({ action: "controller", session: id, status: r.status });
+          if (host && !r.ok) {
+            const reason = await r.text();
+            t.failure =
+              {
+                paused:
+                  "Investigations paused. Ask the operator to check the pool and spending controls.",
+                busy: "Another investigation is active. Wait until it finishes.",
+                unavailable:
+                  "Worker pool unavailable. Check the controller and pod status.",
+              }[reason] ??
+              "Dispatch rejected or explorer failed. Check worker receipts and workspace authorization before retrying.";
+          }
           assert(r.ok);
           const packet = await r.json();
           assert(packet.signature === sign(signature + packet.result));
-          const { reports, task } = JSON.parse(packet.result);
+          const {
+            reports,
+            task,
+            revision,
+            base: received,
+          } = JSON.parse(packet.result);
+          if (host)
+            assert(
+              task && revision === t.tree.revision && received === content,
+            );
           assert(
             reports.length === input.questions.length &&
               reports.every(
-                (x, i) => x.uid && x.question === input.questions[i],
+                (x, i) => x.uid && x.question === plan.questions[i],
               ) &&
               new Set(reports.map((x) => x.uid)).size === reports.length,
           );
@@ -272,7 +287,10 @@ export function investigationPlugin(
             session: id,
             uids: reports.map((x) => x.uid),
           });
-          const brief = await consolidate(id, reports);
+          if (host)
+            t.failure =
+              "Sol synthesis failed. Check the subscription, report coverage and citations.";
+          const brief = await consolidate(id, reports, t, signal);
           audit({
             action: "brief",
             task,
@@ -282,7 +300,20 @@ export function investigationPlugin(
           });
           await active(id, t);
           assert(!c.signal.aborted && t.state === "dispatch");
+          signal.throwIfAborted();
           t.state = "brief";
+          if (host) {
+            const result = {
+              task,
+              revision,
+              base: content,
+              dirtyChangesOmitted: t.tree.dirty,
+              excludedFiles: t.tree.omitted,
+              ...brief,
+            };
+            t.checked = { first: t.message, sol: solSessions.get(id), result };
+            return { content: JSON.stringify(result) };
+          }
           verified.add(id);
           return { content: JSON.stringify({ task, ...brief }) };
         } catch (e) {
@@ -290,26 +321,44 @@ export function investigationPlugin(
           audit({ action: "blocked", session: id, stage: t?.state });
           if (t) t.state = "blocked";
           return { content: blocked };
+        } finally {
+          clearInterval(t?.timer);
         }
       }
       await ctx.tool.transform((editor) => {
-        for (const x of editor.list()) editor.remove(x.id);
+        for (const x of editor.list())
+          if (!host || x.id !== "question") editor.remove(x.id);
         editor.add({
           name: "investigate",
           input: {
             type: "object",
-            properties: { questions },
+            properties: {
+              questions: host
+                ? {
+                    ...questions,
+                    items: {
+                      type: "string",
+                      maxLength: 400 - reportLimit.length,
+                    },
+                  }
+                : questions,
+            },
             required: ["questions"],
             additionalProperties: false,
           },
           description:
-            "Authorize two or three independent read-only pod searches. Return Sol's brief, citations and disagreements.",
+            "Authorize two or three independent read-only pod searches. Return Sol's brief, citations and disagreements." +
+            (host
+              ? " Each question must be one focused sentence under 180 characters."
+              : ""),
           options: { permission: "investigate", codemode: false },
           execute,
         });
       });
       await session.hook("title", (e) => {
-        e.result = "Sample investigation";
+        e.result = host
+          ? turns.get(e.sessionID)?.title || "Investigation"
+          : "Sample investigation";
       });
       await session.hook("retry", (e) => {
         e.decision = { retry: false };
@@ -323,16 +372,90 @@ export function investigationPlugin(
       await session.hook("prompt", (e) => {
         if (solTurns.has(e.sessionID)) return;
         const s = e.prompt.text?.trim() ?? "";
-        const state = permitted(s, verified.has(e.sessionID));
-        if (state === "plan") verified.delete(e.sessionID);
-        turns.set(e.sessionID, {
+        turns.get(e.sessionID)?.stop.abort();
+        const t = {
           message: e.messageID,
-          state,
-        });
+          stop: new AbortController(),
+          title: s.replace(/\s+/g, " ").slice(0, 80),
+          state: "blocked",
+        };
+        turns.set(e.sessionID, t);
+        if (host) {
+          t.failure =
+            "Open a trusted Git project root with committed, eligible text files within the snapshot limit.";
+          try {
+            t.tree = host.open();
+            t.saved = host.load(e.sessionID, t.tree);
+            t.state = host.intent(s, t.saved?.result);
+            t.failure = undefined;
+            if (t.state === "plan" || !t.saved)
+              host.save(e.sessionID, t.tree, {
+                first: t.message,
+                sol: t.saved?.sol,
+              });
+            audit({
+              action: "route",
+              id: e.sessionID,
+              revision: t.tree.revision,
+              state: t.state,
+              message: t.message,
+            });
+          } catch (err) {
+            t.state = "blocked";
+            fixture?.log?.(String(err.stack));
+          }
+        } else {
+          t.state = sampleIntent(s, verified.has(e.sessionID));
+          if (t.state === "plan") verified.delete(e.sessionID);
+        }
       });
+      if (host)
+        await session.hook("compaction", (e) => {
+          e.tools = {};
+        });
       await session.hook("context", (e) => {
         const t = turns.get(e.sessionID);
-        if (e.agent !== "coordinator" || t?.state !== "plan") e.tools = {};
+        const permittedTool =
+          e.agent !== "coordinator"
+            ? null
+            : t?.state === "plan"
+              ? "investigate"
+              : host && t?.state === "chat"
+                ? "question"
+                : null;
+        e.tools = Object.fromEntries(
+          Object.entries(e.tools ?? {}).filter(
+            ([name]) => name === permittedTool,
+          ),
+        );
+        if (host && t && e.agent === "coordinator") {
+          t.model ??= fingerprint(e.model);
+          // Native history remains visible. Never feed a previous revision's
+          // evidence or unverified prose back as an authoritative result.
+          const first =
+            t.state === "chat" && t.saved?.first
+              ? e.messages.findIndex((m) => m.id === t.saved.first)
+              : -1;
+          const start =
+            first >= 0
+              ? first
+              : e.messages.findLastIndex((m) => m.role === "user");
+          if (start >= 0) e.messages = e.messages.slice(start);
+          if (t.state === "plan" && t.saved?.result)
+            e.system.push({
+              type: e.system[0].type,
+              text:
+                "For context only. Reinvestigate the new concern independently. Previous checked brief at this revision: " +
+                JSON.stringify(t.saved.result),
+            });
+          if (t.state === "followup")
+            e.system.push({
+              type: e.system[0].type,
+              text:
+                "Only explain this checked evidence. Do not claim new work. " +
+                JSON.stringify(t.saved.result),
+            });
+        }
       });
       await session.hook("http.request", async (e) => {
         const id = e.sessionID,
@@ -340,77 +463,47 @@ export function investigationPlugin(
           r = e.request;
         let stage = "model";
         e.response = error(
-          t?.state === "blocked" ? blocked : "Route or authority denied.",
+          t?.state === "blocked"
+            ? (t.failure ?? blocked)
+            : "Route or authority denied.",
         );
         try {
-          assert(
-            e.kind === "primary" &&
-              e.model.providerID === "openai" &&
-              ["gpt-6.3-astra", sol].includes(e.model.id),
-          );
-          stage = "subscription endpoint";
-          assert(
-            r.method === "POST" &&
-              r.url === (fixture?.url ?? subscription) &&
-              !r.headers.has("x-api-key") &&
-              !r.headers.has("api-key"),
-          );
-          if (!fixture) {
-            stage = "OAuth";
-            const link = await ctx.integration.connection.active("openai");
-            assert(
-              link?.type === "credential" &&
-                link.method === "oauth" &&
-                !link.status,
+          if (host && e.kind === "primary" && t?.state === "refuse") {
+            e.response = error(
+              "This workspace is read-only. I can investigate the code and explain a change, but cannot make edits or generate a patch.",
             );
-            stage = "subscription authorization";
-            assert(
-              link.id &&
-                r.headers.has("authorization") &&
-                r.headers.get("thread-id") === id &&
-                r.headers.get("x-client-request-id") === id &&
-                !r.headers.has("content-encoding"),
-            );
-            stage = "eligible subscription model";
-            const source = (
-              await ctx.provider.list({ location: { directory } })
-            ).data.find((x) => x.id === "openai");
-            const selected = (
-              await ctx.model.list({ location: { directory } })
-            ).data.find(
-              (x) => x.providerID === "openai" && x.id === e.model.id,
-            );
-            assert(
-              source?.settings?.transport === "http" &&
-                !("apiKey" in source.settings) &&
-                selected?.enabled &&
-                selected.modelID === e.model.id &&
-                selected.cost.length === 0 &&
-                selected.settings?.compaction?.type === "summary" &&
-                !("apiKey" in selected.settings) &&
-                !Object.keys(source.headers ?? {}).some((x) =>
-                  /^(authorization|x-api-key|api-key)$/i.test(x),
-                ),
-            );
+            return;
           }
-          stage = "body";
-          const b = await r.clone().json();
+          const compact = host && e.kind === "compaction";
+          assert(e.kind === "primary" || compact);
           assert(
-            b.model === e.model.id &&
-              b.stream &&
-              !b.previous_response_id &&
-              !b.conversation &&
-              !b.background,
+            host ||
+              (e.model.providerID === "openai" &&
+                ["gpt-6.3-astra", sol].includes(e.model.id)),
           );
-          stage = "storage";
-          if (!fixture) assert(b.store === false);
+          const route = allowed.get(e.model.providerID);
+          const b = await authorize(ctx, directory, route, e, (x) => {
+            stage = x;
+          });
           stage = "agent";
-          if (e.agent === "sol") {
+          if (compact) {
+            stage = "compaction requires the current primary and no tools";
+            const s = await session.get({ sessionID: id });
             assert(
-              e.model.id === sol &&
+              same(s) &&
+                s.agent === "coordinator" &&
+                fingerprint(s.model) === fingerprint(e.model) &&
+                !b.tools.length,
+            );
+            if (t) assert(host.head() === t.tree.revision);
+            else host.open();
+          } else if (e.agent === "sol") {
+            assert(
+              e.model.providerID === "openai" &&
+                e.model.id === sol &&
                 solTurns.has(id) &&
                 !b.tools?.length &&
-                b.input.at(-1).content[0].text === solTurns.get(id),
+                b.user === solTurns.get(id),
             );
             solTurns.delete(id);
           } else {
@@ -427,31 +520,51 @@ export function investigationPlugin(
             await active(id, t);
             stage = "tools";
             if (t.state === "plan") {
-              assert(
-                b.tools?.length === 1 && b.tools[0].name === "investigate",
-              );
+              assert(b.tools?.length === 1 && b.tools[0] === "investigate");
               t.state = "planning";
             } else {
-              assert(!b.tools?.length);
-              if (t.state === "brief")
-                assert(
-                  b.input.at(-1).type === "function_call_output" &&
-                    b.input.at(-1).call_id === t.call.call_id,
-                );
-              t.state = "answered";
+              assert(
+                !b.tools.length ||
+                  (host &&
+                    t.state === "chat" &&
+                    b.tools.length === 1 &&
+                    b.tools[0] === "question"),
+              );
+              if (t.state === "brief") {
+                if (host)
+                  assert(
+                    t.checked &&
+                      JSON.stringify(b.result).includes(t.checked.result.task),
+                  );
+                assert(b.output === t.call.call_id);
+              }
+              if (t.state !== "chat") t.state = "answered";
             }
           }
           audit({
             action: "send",
+            kind: e.kind,
             id,
             agent: e.agent,
             model: fingerprint(e.model),
             state: t?.state,
           });
           e.request = new Request(r, { redirect: "error" });
-          if (e.agent === "coordinator") requests.set(e.request, t);
+          if (compact)
+            requests.set(e.request, {
+              compact: true,
+              revision: host.head(),
+              model: fingerprint(e.model),
+            });
+          else if (e.agent === "coordinator") requests.set(e.request, t);
           delete e.response;
         } catch (err) {
+          if (host && t?.state !== "blocked")
+            e.response = error(
+              "Cannot use this selection (" +
+                stage +
+                "). Check the active turn, project revision and enabled subscription model with HTTP tool support.",
+            );
           audit({
             action: "deny",
             stage,
@@ -474,6 +587,20 @@ export function investigationPlugin(
         // streams. Never release an earlier plan as ordinary conversational text.
         const t = requests.get(e.request);
         const response = e.response;
+        if (t?.compact) {
+          const s = await session.get({ sessionID: e.sessionID });
+          if (
+            !same(s) ||
+            s.agent !== "coordinator" ||
+            fingerprint(s.model) !== t.model ||
+            host.head() !== t.revision
+          )
+            e.response = error(
+              "Selection or revision changed during compaction.",
+            );
+          return;
+        }
+        const adapter = allowed.get(e.model.providerID)?.adapter;
         if (e.agent === "coordinator" && response.ok) {
           if (
             !t ||
@@ -481,6 +608,39 @@ export function investigationPlugin(
             t.model !== fingerprint(e.model)
           ) {
             e.response = error("Stale primary turn. No answer released.");
+            return;
+          }
+          if (host)
+            try {
+              await active(e.sessionID, t);
+            } catch {
+              e.response = error(
+                "Selection or revision changed. Start a new turn.",
+              );
+              return;
+            }
+          if (host && t.checked) {
+            // A final answer may arrive after a selection change. Hold this
+            // stream until the last byte and recheck before saving evidence.
+            e.response = error(
+              "Selection or revision changed during the answer. Start a new turn.",
+            );
+            try {
+              const checked = await adapter.answer(response);
+              await active(e.sessionID, t);
+              e.request.signal.throwIfAborted();
+              host.save(e.sessionID, t.tree, t.checked);
+              e.response = checked;
+              audit({
+                action: "released",
+                id: e.sessionID,
+                message: t.message,
+                model: t.model,
+                task: t.checked.result.task,
+              });
+            } catch {
+              t.state = "blocked";
+            }
             return;
           }
           if (t.state === "planning")
@@ -496,10 +656,15 @@ export function investigationPlugin(
         if (t?.state !== "planning" || !response.ok) return;
         try {
           assert(t.state === "planning" && e.agent === "coordinator");
-          const ready = await planning(response);
+          const ready = await adapter.plan(response, (args) => {
+            const questions = validate(args);
+            if (host) questions.forEach(assignment);
+            return questions;
+          });
           assert(
             turns.get(e.sessionID) === t && t.model === fingerprint(e.model),
           );
+          if (host) await active(e.sessionID, t);
           t.call = ready.call;
           t.state = "armed";
           e.response = ready.stream;
