@@ -2,7 +2,7 @@ name: Build scripted OpenCode workers
 on:
   workflow_dispatch:
   push:
-    branches: [codex/opencode-phase3, codex/opencode-phase4-review, codex/opencode-phase4a-native]
+    branches: [codex/opencode-phase3, codex/opencode-phase4-review, codex/opencode-phase4a-native, codex/opencode-phase4b]
     paths:
       - opencode/managed/**
       - .github/workflows/build-managed.yml

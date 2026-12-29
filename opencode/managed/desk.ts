@@ -134,7 +134,7 @@ export class Desk {
     const mode = db.one("SELECT state FROM inference_policy")!.state;
     const projectReady =
       !db.one(
-        "SELECT 1 FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+        "SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state='open'",
       ) &&
       !!this.projectRunner &&
       this.fleet.ready &&
@@ -262,7 +262,7 @@ export class Desk {
     const db = this.fleet.db;
     assert(
       !db.one(
-        "SELECT 1 FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+        "SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state='open'",
       ),
     );
     assert(this.fleet.ready && !this.fleet.fault);
