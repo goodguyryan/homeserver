@@ -1,0 +1,13 @@
+# Phase 4A native investigation
+
+Review boundary: Argo deploys the managed image only after human merge. Drain managed work first. No change to ordinary chat, ingress, storage or the existing Development interface. Only the OpenCode pod can reach the controller's new cluster-only port 8082. Until an operator provisions the sample there are no valid investigation grants.
+
+The project plugin targets the [OpenCode 2.6.1 hooks](https://github.com/anomalyco/opencode/blob/v2.6.1/packages/plugin/src/promise/session.ts). It binds one tool call to the selected root session, user message, model, effort and sample digest. The coordinator has no model pin. Only OpenAI subscription routes for Astra and Sol are admitted. No tool, code mode, retry, title, subagent, WebSocket or other provider path is needed outside the investigation tool. A planning response must contain one valid call. Only that call is replayed into chat. The default for unrecognized input is investigation. Greetings, the explicit edit challenge and a small list of follow-ups are exceptions. This is a bounded sample, not a semantic classifier.
+
+A one-hour project capability authorizes at most one investigation per primary model. Each Flash pod writes the same synthetic modules into scratch, requests a term, searches the files and requests a cited interpretation. The existing sender relays two requests per pod through the spend ledger. Pods have no credentials or outbound access. The plugin checks signed results and sends reports to a persistent tool-less Sol session for that coordinator. Only the checked brief goes back to the tool. The selected primary judges any disagreement. Distinct wording and citation membership are checked. Meaning, independence and factual accuracy still need review.
+
+Run from `opencode/managed` with Node 22 and the installed platform CLI. Use `npm ci --ignore-scripts` if dependencies are missing, then `npm run regression` and `node --test ../native/native.test.mjs`. The latter uses a real local OpenCode server and simulated model and controller endpoints. The Fleet test separately exercises the real pod state machine using fake Kubernetes.
+
+This profile assumes a trusted private OpenCode host, unmodified plugin, and an operator-created project with no other instructions. Project permissions do not isolate a hostile host user. A missing plugin cannot guard a reply. Never use these grants for arbitrary repositories. A hidden Sol session is still readable by the server owner. An interrupted plan or failed send is not automatically replayed.
+
+To roll back, close the sample, revoke its capability, wait for zero worker reservations and revert this release through reviewed GitOps. Retain the PVCs, evidence and billing ledger.
