@@ -1401,3 +1401,175 @@ test("native signed exploration uses two isolated searches, stops on rejection a
   assert.equal(count, 4);
   assert.equal(app.status().allocatedGB, 0);
 });
+import { enableWorkspace, nativeServer } from "./investigation.js";
+import { digest as contentDigest, snapshot } from "./snapshot.js";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+
+test("native workspace binds repeated turns to committed blobs and follows imports within the Flash limit", async (t) => {
+  const { app, fleet, api } = await setup(),
+    db = fleet.db,
+    spend = app.desk.spend;
+  t.after(() => fleet.ledger.close());
+  const root = home(),
+    dir = join(root, "Calendar rules"),
+    salt = randomUUID();
+  mkdirSync(join(dir, "src", "lib"), { recursive: true });
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        ...args,
+      ],
+      { cwd: dir },
+    );
+  git("init", "-q");
+  for (const [name, source] of Object.entries({
+    "index.js":
+      "import {holiday} from './src/events.js';\nconsole.log(holiday());",
+    "src/events.js":
+      "import {label} from './lib/day name.js';\nexport function holiday(){return label}",
+    "src/lib/day name.js": 'export const label="' + salt + '";',
+    "manual.md": "this is filler.\n".repeat(900),
+    ".env": "PRIVATE",
+    "keys.json": '{"password":"PRIVATE"}',
+    "secret.js": "PRIVATE",
+  }))
+    writeFileSync(join(dir, name), source);
+  git("add", ".");
+  git("commit", "-qm", "one");
+  writeFileSync(join(dir, "index.js"), "dirty");
+  const tree = snapshot(root, dir);
+  assert(
+    tree.dirty &&
+      tree.omitted === 3 &&
+      JSON.stringify(tree.files).length > 8192,
+  );
+  assert(!/PRIVATE|dirty/.test(JSON.stringify(tree.files)));
+  assert.throws(() => snapshot(root, join(dir, "src")));
+  assert.throws(() =>
+    contentDigest({ ...tree, files: { "../escape.js": "x" } }),
+  );
+  const { workspace, secret } = enableWorkspace(db);
+  const plan = {
+    workspace,
+    issued: Date.now(),
+    project: tree.repository,
+    tree,
+    base: contentDigest(tree),
+    session: "ses_a",
+    primary: "openai/another-model",
+    variant: "medium",
+    message: "msg_a",
+    call: "first",
+    questions: ["Where is the entry point?", "What is the returned string?"],
+  };
+  let calls = 0;
+  const sender = new Sender(
+    spend,
+    () => {
+      throw Error("unexpected principal");
+    },
+    {
+      async managed() {
+        throw Error("unexpected legacy call");
+      },
+    },
+    {
+      async turn(_, raw) {
+        calls++;
+        const p = JSON.parse(raw);
+        assert(!raw.includes("PRIVATE"));
+        if (p.context) assert(p.context.some((l: string) => l.includes(salt)));
+        return {
+          id: randomUUID(),
+          text: JSON.stringify(
+            p.context
+              ? { finding: salt, citations: ["src/lib/day name.js:1"] }
+              : { search: ["index.js"] },
+          ),
+        };
+      },
+    },
+  );
+  const start = (signal = AbortSignal.timeout(10000)) =>
+    investigate(
+      fleet,
+      spend,
+      plan,
+      createHmac("sha256", secret).update(JSON.stringify(plan)).digest("hex"),
+      signal,
+    );
+  const run = async () => {
+    let done = false;
+    const pending = start().finally(() => {
+      done = true;
+    });
+    void pending.catch(() => {});
+    while (!done) {
+      await app.tick();
+      await sender.next();
+      await wait(10);
+    }
+    await app.tick();
+    await app.tick();
+    return JSON.parse((await pending).result);
+  };
+  fleet.pause();
+  await assert.rejects(start());
+  assert(!fleet.enabled);
+  db.run("UPDATE switch SET enabled=1");
+  spend.stop("suspended");
+  await assert.rejects(start());
+  db.run("UPDATE inference_policy SET state='paused'");
+  const first = await run();
+  assert.equal(first.revision, tree.revision);
+  assert.equal(first.reports[0].report.finding, salt);
+  plan.call = "changed";
+  await assert.rejects(start());
+  plan.message = "msg_b";
+  plan.questions = [
+    "Where are holidays printed?",
+    "What supplies the calendar label?",
+  ];
+  const second = await run();
+  assert.notEqual(first.task, second.task);
+  assert.equal(calls, 8);
+  assert.equal(
+    new Set([...first.reports, ...second.reports].map((r) => r.uid)).size,
+    4,
+  );
+  git("add", ".");
+  git("commit", "-qm", "two");
+  const next = snapshot(root, dir);
+  assert.notEqual(next.revision, tree.revision);
+  assert.notEqual(contentDigest(next), plan.base);
+  plan.message = "msg_c";
+  const abort = new AbortController();
+  const pending = start(abort.signal);
+  await app.tick();
+  abort.abort();
+  await assert.rejects(pending);
+  await app.tick();
+  await app.tick();
+  await assert.rejects(start());
+  plan.message = "msg_d";
+  const restart = start();
+  nativeServer(fleet, spend).close();
+  await assert.rejects(restart);
+  await assert.rejects(start());
+  await app.tick();
+  assert.equal(api.pods.size, 0);
+  assert.equal(app.status().allocatedGB, 0);
+  assert.equal(calls, 8);
+  spend.stop("disabled");
+  plan.message = "msg_e";
+  await assert.rejects(start());
+  assert.equal(db.one("SELECT state FROM inference_policy")!.state, "disabled");
+});

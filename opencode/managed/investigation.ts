@@ -15,9 +15,13 @@ import { model, models } from "./server.js";
 import type { FlashSender } from "./inference.js";
 import type { Spend } from "./spend.js";
 import { hash } from "./project.js";
+import { digest, type Snapshot } from "./snapshot.js";
 import { sample, checkQuestions, type Report } from "./explorer.js";
 
 export type Plan = {
+  workspace?: string;
+  tree?: Snapshot;
+  issued?: number;
   project: string;
   session: string;
   message: string;
@@ -32,7 +36,10 @@ const mac = (key: string, data: string) =>
 export function schema(db: Store) {
   db.db
     .exec(`CREATE TABLE IF NOT EXISTS native_sample(id TEXT PRIMARY KEY,port INTEGER,secret TEXT,expires INTEGER);
- CREATE TABLE IF NOT EXISTS native_plan(task TEXT PRIMARY KEY,project TEXT REFERENCES native_sample(id),primary_model TEXT,plan TEXT,signature TEXT,UNIQUE(project,primary_model),UNIQUE(project,plan));`);
+ CREATE TABLE IF NOT EXISTS native_plan(task TEXT PRIMARY KEY,project TEXT REFERENCES native_sample(id),primary_model TEXT,plan TEXT,signature TEXT,UNIQUE(project,primary_model),UNIQUE(project,plan));
+ CREATE TABLE IF NOT EXISTS native_workspace(id TEXT PRIMARY KEY,secret TEXT,providers TEXT,enabled INTEGER);
+ CREATE TABLE IF NOT EXISTS native_turn(task TEXT PRIMARY KEY,project TEXT,primary_model TEXT,plan TEXT,signature TEXT,session TEXT,message TEXT,UNIQUE(session,message));
+ CREATE VIEW IF NOT EXISTS native_runs AS SELECT * FROM native_plan UNION ALL SELECT task,project,primary_model,plan,signature FROM native_turn;`);
 }
 // Only the operator can create a short-lived sample. One run per selected model.
 export function provision(db: Store) {
@@ -50,7 +57,55 @@ export function provision(db: Store) {
   );
   return { project, secret, files, base: hash(JSON.stringify(files)) };
 }
-function verify(db: Store, p: Plan, signature: string) {
+// Operator-only bootstrap. The secret goes to host state outside the Git roots.
+export function enableWorkspace(db: Store, providers = ["openai"]) {
+  schema(db);
+  const workspace = randomUUID(),
+    secret = randomBytes(32).toString("hex");
+  assert(providers.length && providers.every((p) => /^[a-z0-9_-]+$/.test(p)));
+  db.run(
+    "INSERT INTO native_workspace VALUES(?,?,?,1)",
+    workspace,
+    secret,
+    JSON.stringify(providers),
+  );
+  return { workspace, secret };
+}
+function verify(db: Store, p: Plan, signature: string, admit = false) {
+  assert(
+    /^ses_[a-zA-Z0-9]+$/.test(p.session) &&
+      /^msg_[a-zA-Z0-9]+$/.test(p.message) &&
+      typeof p.call === "string" &&
+      p.call &&
+      p.call.length <= 256,
+  );
+  checkQuestions(p.questions);
+  if (p.workspace !== undefined) {
+    const row = db.one(
+      "SELECT * FROM native_workspace WHERE id=? AND enabled=1",
+      p.workspace,
+    );
+    assert(
+      row &&
+        timingSafeEqual(
+          Buffer.from(signature),
+          Buffer.from(mac(String(row.secret), JSON.stringify(p))),
+        ),
+    );
+    assert(
+      p.issued && Math.abs(Date.now() - p.issued) < (admit ? 60000 : 270000),
+    );
+    assert(
+      /^[a-z0-9_-]+\/[\w.-]+$/i.test(p.primary) &&
+        JSON.parse(String(row.providers)).includes(p.primary.split("/")[0]) &&
+        /^[\w.-]{1,64}$/.test(p.variant),
+    );
+    assert(
+      p.tree && p.project === p.tree.repository && digest(p.tree) === p.base,
+    );
+    return { source: { tree: p.tree }, secret: String(row.secret) };
+  }
+  assert(!p.tree);
   const row = db.one(
     "SELECT * FROM native_sample WHERE id=? AND expires>?",
     p.project,
@@ -67,28 +122,22 @@ function verify(db: Store, p: Plan, signature: string) {
     [models.astra, models.sol].includes(p.primary) &&
       ["low", "medium", "high", "default"].includes(p.variant),
   );
-  assert(
-    /^ses_[a-zA-Z0-9]+$/.test(p.session) &&
-      /^msg_[a-zA-Z0-9]+$/.test(p.message) &&
-      p.call,
-  );
-  checkQuestions(p.questions);
   const port = Number(row.port);
   assert(p.base === hash(JSON.stringify(sample(port))));
-  return { port, secret: String(row.secret) };
+  return { source: { port }, secret: String(row.secret) };
 }
 // Re-check the signed primary tool call at lease admission and before every send.
 export function nativeGrant(db: Store, session: string) {
   const r = db.one(
     `SELECT n.*,w.slot,w.model,w.grant_id,w.scope,t.base,t.effort,a.policy
- FROM native_plan n JOIN workers w ON w.task=n.task JOIN tasks t ON t.task=n.task
+ FROM native_runs n JOIN workers w ON w.task=n.task JOIN tasks t ON t.task=n.task
  JOIN allowances a ON a.id=n.task WHERE w.id=? AND w.state='ready' AND w.role='flash' AND w.gb=2 AND t.state='open'
  AND a.cancelled=0 AND EXISTS(SELECT 1 FROM switch WHERE enabled=1) AND EXISTS(SELECT 1 FROM inference_policy WHERE state='owner')`,
     session,
   );
   assert(r);
   const p: Plan = JSON.parse(String(r.plan)),
-    { port } = verify(db, p, String(r.signature)),
+    { source } = verify(db, p, String(r.signature)),
     policy = JSON.parse(String(r.policy));
   const scope = hash(String(r.plan));
   assert(
@@ -111,7 +160,7 @@ export function nativeGrant(db: Store, session: string) {
     grant: String(r.grant_id),
     effort: String(r.effort),
     candidate: p.base,
-    input: { question, port },
+    input: { question, ...source },
   };
 }
 // Send exactly the pod's requested model step, once, through the existing sender.
@@ -168,9 +217,10 @@ export async function investigate(
     task = randomUUID(),
     scope = hash(JSON.stringify(p)),
     start = Date.now(),
-    effort = p.variant === "default" ? "medium" : p.variant;
-  assert(effort === "low" || effort === "medium" || effort === "high");
-  const { port, secret } = verify(db, p, signature);
+    effort = p.variant === "low" || p.variant === "high" ? p.variant : "medium";
+
+  signal.throwIfAborted();
+  const { source, secret } = verify(db, p, signature, true);
   const wasEnabled = f.enabled;
   db.tx(() => {
     assert(
@@ -180,30 +230,43 @@ export async function investigate(
           "SELECT 1 FROM development WHERE state IN ('queued','running')",
         ) &&
         !db.one(
-          "SELECT 1 FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+          "SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state='open'",
         ),
     );
     assert(
       !db.one(
-        "SELECT 1 FROM native_plan WHERE json_extract(plan,'$.session')=? AND json_extract(plan,'$.message')=?",
+        "SELECT 1 FROM native_runs WHERE json_extract(plan,'$.session')=? AND json_extract(plan,'$.message')=?",
         p.session,
         p.message,
       ),
     );
-    db.run(
-      "INSERT INTO native_plan VALUES(?,?,?,?,?)",
-      task,
-      p.project,
-      p.primary,
-      JSON.stringify(p),
-      signature,
-    );
+    if (p.workspace) {
+      assert(f.enabled, "Worker pool paused");
+      db.run(
+        "INSERT INTO native_turn VALUES(?,?,?,?,?,?,?)",
+        task,
+        p.project,
+        p.primary,
+        JSON.stringify(p),
+        signature,
+        p.session,
+        p.message,
+      );
+    } else
+      db.run(
+        "INSERT INTO native_plan VALUES(?,?,?,?,?)",
+        task,
+        p.project,
+        p.primary,
+        JSON.stringify(p),
+        signature,
+      );
     assert(
       db.run(
         "UPDATE inference_policy SET state='owner',zone='Asia/Singapore',funding=NULL WHERE state IN ('paused','owner')",
       ).changes,
     );
-    db.run("UPDATE switch SET enabled=1");
+    if (!p.workspace) db.run("UPDATE switch SET enabled=1");
     db.run(
       "INSERT INTO tasks(task,base,criteria,effort) VALUES(?,?,?,?)",
       task,
@@ -225,6 +288,11 @@ export async function investigate(
       approval: "native/" + p.message,
     });
   });
+  const cancel = () => {
+    spend.cancel(task);
+    f.stop(task, "cancelled");
+  };
+  signal.addEventListener("abort", cancel, { once: true });
   let outcome = "blocked";
   try {
     const reports = await Promise.all(
@@ -252,7 +320,7 @@ export async function investigate(
               "P2:" +
               JSON.stringify({
                 action: "search",
-                input: { question, port },
+                input: { question, ...source },
                 answer,
               });
           db.run(
@@ -314,11 +382,23 @@ export async function investigate(
       assert(Date.now() - start < 200000);
       await wait(100, undefined, { signal });
     }
-    assert(spend.active(task));
+    signal.throwIfAborted();
+    assert(
+      f.enabled &&
+        spend.active(task) &&
+        db.one("SELECT 1 FROM inference_policy WHERE state='owner'"),
+    );
+    verify(db, p, signature);
     outcome = "investigated";
-    const result = JSON.stringify({ task, reports });
+    const result = JSON.stringify({
+      task,
+      reports,
+      revision: p.tree?.revision,
+      base: p.base,
+    });
     return { result, signature: mac(secret, signature + result) };
   } finally {
+    signal.removeEventListener("abort", cancel);
     spend.cancel(task);
     f.stop(task, outcome);
     spend.stop("paused");
@@ -328,7 +408,7 @@ export async function investigate(
 export function nativeServer(f: Fleet, spend: Spend) {
   schema(f.db);
   for (const r of f.db.all(
-    "SELECT task FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+    "SELECT task FROM native_runs JOIN tasks USING(task) WHERE state='open'",
   )) {
     spend.cancel(String(r.task));
     f.stop(String(r.task), "interrupted");
@@ -342,13 +422,30 @@ export function nativeServer(f: Fleet, spend: Spend) {
           req.url === "/investigate" &&
           req.headers["content-type"] === "application/json",
       );
-      const { plan, signature } = await body(req, 8192);
-      const result = await investigate(f, spend, plan, signature, stop.signal);
+      const { plan, signature } = await body(req, 320 * 1024);
+      const result = await investigate(
+        f,
+        spend,
+        plan,
+        signature,
+        AbortSignal.any([stop.signal, AbortSignal.timeout(205000)]),
+      );
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify(result));
     } catch {
-      res.writeHead(409).end("Investigation blocked");
+      const policy = f.db.one("SELECT state FROM inference_policy")?.state;
+      const reason =
+        !f.enabled || policy === "suspended" || policy === "disabled"
+          ? "paused"
+          : !f.ready || f.fault
+            ? "unavailable"
+            : f.db.one(
+                  "SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state='open'",
+                )
+              ? "busy"
+              : "rejected";
+      res.writeHead(409).end(reason);
     }
   });
 }

@@ -6,7 +6,7 @@ import { validate } from "./gates.js";
 import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
 import { workspace, digest, canaryFile } from "./candidate.js";
-import { Explorer, generation, checkReport, sample } from "./explorer.js";
+import { Explorer, generation, checkReport, sources } from "./explorer.js";
 
 export type Binding = {
   version: 1;
@@ -70,7 +70,7 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
       assert.deepEqual(v, { report: JSON.parse(p.answer) });
       checkReport(
         v.report,
-        Object.entries(sample(p.input.port)).flatMap(([name, code]) =>
+        Object.entries(sources(p.input)).flatMap(([name, code]) =>
           code
             .trimEnd()
             .split("\n")
@@ -81,7 +81,7 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
       assert(
         [1, 2].includes(b.sequence) &&
           typeof v.ask === "string" &&
-          v.ask.length <= 4096,
+          Buffer.byteLength(v.ask) <= (p.input.tree ? 32768 : 4096),
       );
       assert.equal(JSON.parse(v.ask).question, p.input.question);
     }
