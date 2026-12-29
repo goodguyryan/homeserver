@@ -6,6 +6,7 @@ import { validate } from "./gates.js";
 import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
 import { workspace, digest, canaryFile } from "./candidate.js";
+import { Explorer, generation, checkReport, sample } from "./explorer.js";
 
 export type Binding = {
   version: 1;
@@ -62,6 +63,30 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
   );
   const p = JSON.parse(a.prompt.slice(3)),
     v = JSON.parse(r.text);
+  if (p.action === "search") {
+    const b = a.binding;
+    assert(b.role === "flash" && b.generation === generation(b, p.input));
+    if (b.sequence === 3) {
+      assert.deepEqual(v, { report: JSON.parse(p.answer) });
+      checkReport(
+        v.report,
+        Object.entries(sample(p.input.port)).flatMap(([name, code]) =>
+          code
+            .trimEnd()
+            .split("\n")
+            .map((line, i) => name + ":" + (i + 1) + " " + line),
+        ),
+      );
+    } else {
+      assert(
+        [1, 2].includes(b.sequence) &&
+          typeof v.ask === "string" &&
+          v.ask.length <= 4096,
+      );
+      assert.equal(JSON.parse(v.ask).question, p.input.question);
+    }
+    return;
+  }
   if (p.action === "workspace") {
     assert.deepEqual(v.identity, p.identity);
     assert.equal(p.identity.task, a.binding.task);
@@ -165,6 +190,7 @@ export function projectGeneration(
 }
 // A pod owns one session. A repeat reads the same promise even while execution is in flight.
 export class Session {
+  private explorer?: Explorer;
   private active?: Binding;
   private result?: Promise<Receipt>;
   constructor(
@@ -199,6 +225,22 @@ export class Session {
     } else assert(b.sequence === 1);
     this.active = b;
     const packet = JSON.parse(prompt.slice(3));
+    if (b.generation.startsWith("n-")) {
+      assert(
+        packet.action === "search" &&
+          prompt.startsWith("P2:") &&
+          b.generation === generation(b, packet.input),
+      );
+      this.explorer ??= new Explorer(this.dir, packet.input);
+      const text = JSON.stringify(this.explorer.step(b, packet.answer));
+      return (this.result = Promise.resolve({
+        binding: b,
+        status: "done",
+        output: hash(text),
+        text,
+      }));
+    }
+    assert(packet.action !== "search");
     if (packet.action === "workspace") {
       assert(
         ((b.generation.startsWith("p-") &&

@@ -1291,3 +1291,113 @@ test("hosted read-only canary fences data, survives client disconnect, and issue
   assert.deepEqual(job.money, { calls: 2, actual: 0, held: 426 });
   assert.equal(fleet.ledger.exposure(), 0);
 });
+import { createHmac } from "node:crypto";
+import { investigate, provision } from "./investigation.js";
+import { models } from "./server.js";
+test("native signed exploration uses two isolated searches, stops on rejection and never asks Astra", async (t) => {
+  const { app, fleet, api } = await setup(),
+    db = fleet.db,
+    spend = app.desk.spend;
+  t.after(() => fleet.ledger.close());
+  const fixture = provision(db);
+  const plan = {
+    project: fixture.project,
+    base: fixture.base,
+    session: "ses_abc",
+    message: "msg_123",
+    primary: models.sol,
+    variant: "default",
+    call: "c1",
+    questions: ["Which fallback is used?", "Where is the listener?"],
+  };
+  const sign = () =>
+    createHmac("sha256", fixture.secret)
+      .update(JSON.stringify(plan))
+      .digest("hex");
+  let count = 0;
+  const sender = new Sender(
+    spend,
+    () => {
+      throw Error("unexpected principal");
+    },
+    {
+      managed: async () => {
+        throw Error("unexpected legacy request");
+      },
+    },
+    {
+      async turn(binding, prompt) {
+        count++;
+        assert.equal(binding.role, "flash");
+        const p = JSON.parse(prompt);
+        const listen = p.question === plan.questions[1];
+        if (!p.context)
+          return {
+            id: randomUUID(),
+            text: JSON.stringify({ search: listen ? "listen" : "fallback" }),
+          };
+        assert(p.matches.length > 0);
+        assert(
+          p.context.includes(
+            listen
+              ? "main.mjs:3 createServer().listen(port(process.env.PORT));"
+              : "config.mjs:2 " + fixture.files["config.mjs"].split("\n")[1],
+          ),
+        );
+        return {
+          id: randomUUID(),
+          text: JSON.stringify({
+            finding: p.matches[0],
+            citations: [listen ? "main.mjs:3" : "config.mjs:2"],
+          }),
+        };
+      },
+    },
+  );
+  const run = async () => {
+    let settled = false;
+    const request = investigate(
+      fleet,
+      spend,
+      plan,
+      sign(),
+      AbortSignal.timeout(10000),
+    ).finally(() => {
+      settled = true;
+    });
+    void request.catch(() => {});
+    while (!settled) {
+      await app.tick();
+      await sender.next();
+      await wait(10);
+    }
+    await app.tick();
+    await app.tick();
+    return request;
+  };
+  await assert.rejects(
+    investigate(
+      fleet,
+      spend,
+      { ...plan, session: "ses_foreign" },
+      sign(),
+      AbortSignal.timeout(1000),
+    ),
+  );
+  const result = JSON.parse((await run()).result);
+  assert.equal(result.reports.length, 2);
+  assert.equal(count, 4);
+  assert.equal(api.sessions.size, 2);
+  assert.equal(api.seen.size, 6);
+  assert.equal(api.pods.size, 0);
+  assert.equal(app.status().allocatedGB, 0);
+  await assert.rejects(run());
+  plan.primary = models.astra;
+  plan.message = "msg_124";
+  api.create = async () => {
+    throw Error("Kubernetes POST 403");
+  };
+  await assert.rejects(run());
+  assert.equal(count, 4);
+  assert.equal(app.status().allocatedGB, 0);
+});

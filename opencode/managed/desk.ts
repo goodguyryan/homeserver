@@ -22,6 +22,7 @@ import {
 } from "./candidate.js";
 import { develop } from "./engineering.js";
 import { resources, usage } from "./evidence.js";
+import { schema as nativeSchema } from "./investigation.js";
 
 type Assignment = {
   profile: Profile;
@@ -51,6 +52,7 @@ export class Desk {
   ) {
     this.spend = new Spend(fleet.db);
     catalog(fleet.db);
+    nativeSchema(fleet.db);
     fleet.db.db.exec(
       `CREATE TABLE IF NOT EXISTS plan_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
        CREATE TABLE IF NOT EXISTS review_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
@@ -131,6 +133,9 @@ export class Desk {
     const poolReady = this.fleet.ready && this.fleet.enabled;
     const mode = db.one("SELECT state FROM inference_policy")!.state;
     const projectReady =
+      !db.one(
+        "SELECT 1 FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+      ) &&
       !!this.projectRunner &&
       this.fleet.ready &&
       !this.fleet.fault &&
@@ -255,6 +260,11 @@ export class Desk {
   }
   private beginOwnerRun() {
     const db = this.fleet.db;
+    assert(
+      !db.one(
+        "SELECT 1 FROM native_plan JOIN tasks USING(task) WHERE state='open'",
+      ),
+    );
     assert(this.fleet.ready && !this.fleet.fault);
     assert(
       !db.one("SELECT 1 FROM development WHERE state IN ('queued','running')"),

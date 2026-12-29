@@ -20,6 +20,8 @@ import {
 
 import { draft, scope } from "./profiles.js";
 import { digest } from "./candidate.js";
+import { generation as searchGeneration } from "./explorer.js";
+import { nativeGrant } from "./investigation.js";
 export class Fleet {
   readonly ledger: Ledger;
   readonly db;
@@ -123,6 +125,10 @@ export class Fleet {
     assert(w, "task closed or grant missing");
     const role = w.role as Worker["role"];
     assert.equal(w.model, JSON.stringify(model(role, String(w.effort))));
+    if (String(w.scope).startsWith("native:")) {
+      nativeGrant(this.db, session);
+      return w;
+    }
     if (role !== "astra") {
       assert.equal(w.gb, grant(role, String(w.scope)).gb);
       const decision = this.db.one(
@@ -154,6 +160,12 @@ export class Fleet {
     const prompt = String(t.prompt),
       p = JSON.parse(prompt.slice(3));
     let attempt = message;
+    if (String(w.scope).startsWith("native:")) {
+      const g = nativeGrant(this.db, session);
+      assert(p.action === "search" && g.task === w.task);
+      assert.deepEqual(p.input, g.input);
+      return { w, prompt, attempt };
+    }
     if (p.action === "workspace") {
       assert(p.identity.task === w.task);
       attempt = p.identity.attempt;
@@ -231,6 +243,13 @@ export class Fleet {
       const prior = this.lease(session);
       let generation: string = prior?.generation ?? randomUUID();
       const p = JSON.parse(prompt.slice(3));
+      if (p.action === "search") {
+        assert(String(w.scope).startsWith("native:"));
+        generation = searchGeneration(
+          { task: String(w.task), session, grant: String(w.grant_id) },
+          p.input,
+        );
+      }
       if (
         p.action === "workspace" &&
         this.db.one("SELECT 1 FROM sqlite_master WHERE name='project_profiles'")
@@ -319,7 +338,10 @@ export class Fleet {
       badReviews,
     };
     assert(Buffer.byteLength(JSON.stringify(a)) <= limit);
-    if (JSON.parse(prompt.slice(3)).action !== "workspace")
+    if (
+      !l.generation.startsWith("n-") &&
+      JSON.parse(prompt.slice(3)).action !== "workspace"
+    )
       this.ledger.reserve(message, routeFor(model(l.role).id), 2);
     this.db.run(
       "INSERT INTO deliveries(dispatch,session,sequence,assignment) VALUES(?,?,?,?)",
@@ -522,6 +544,7 @@ export class Fleet {
         this.clock(),
         b.dispatch,
       );
+      if (l.generation.startsWith("n-")) return;
       if (JSON.parse(a.prompt.slice(3)).action !== "workspace")
         this.ledger.settle(b.dispatch, 1);
       if (

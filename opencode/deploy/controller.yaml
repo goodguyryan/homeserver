@@ -27,6 +27,7 @@ spec:
     app: scripted-controller
   ports:
     - {name: http, port: 80, targetPort: 8080}
+    - {name: investigation, port: 8082, targetPort: 8082}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -39,6 +40,12 @@ spec:
       app: scripted-controller
   policyTypes: [Ingress, Egress]
   ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: opencode
+      ports:
+        - {protocol: TCP, port: 8082}
     - from:
         - namespaceSelector:
             matchLabels:
