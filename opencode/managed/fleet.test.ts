@@ -335,20 +335,24 @@ for (const variant of [
   "hosted",
   "recovery",
   "review",
+  "correction",
 ] as const) {
   const recovery = variant === "recovery",
     review = variant === "review",
-    http = variant === "hosted" || recovery || review;
+    correction = variant === "correction",
+    http = variant === "hosted" || recovery || review || correction;
   const scenario: Case = http ? "bug" : variant;
   test(
-    review
-      ? "hosted review resolves conflicting findings and resumes a single-hash tester report without repeated sends"
-      : recovery
-        ? "hosted recovery reads the original Astra plan once without resending"
-        : http
-          ? "hosted project submission, correction, reload and verified patch"
-          : "offline managed project, correction, replay and reconnect: " +
-            scenario,
+    correction
+      ? "hosted refusal stays declined, one owner continuation gets a distinct patch, grant and checks"
+      : review
+        ? "hosted review resolves conflicting findings and resumes a single-hash tester report without repeated sends"
+        : recovery
+          ? "hosted recovery reads the original Astra plan once without resending"
+          : http
+            ? "hosted project submission, correction, reload and verified patch"
+            : "offline managed project, correction, replay and reconnect: " +
+              scenario,
     async (t) => {
       const observations: Observation[] = http ? [] : matched;
       const { api, fleet, root } = await setup();
@@ -369,6 +373,10 @@ for (const variant of [
       };
       const turns = new Map<string, string>(),
         marker = "private-report-" + randomUUID();
+      if (correction)
+        fleet.db.db.exec(
+          "CREATE TRIGGER legacy_shape BEFORE INSERT ON turns WHEN NEW.key='correction/1' BEGIN SELECT RAISE(ABORT,'legacy refusal'); END;",
+        );
       if (review)
         fleet.db.db.exec(
           "CREATE TRIGGER legacy_shape BEFORE INSERT ON verdicts BEGIN SELECT RAISE(ABORT,'legacy evidence field'); END;",
@@ -399,7 +407,9 @@ for (const variant of [
               text: JSON.stringify({
                 summary: "Check boundaries",
                 disagreement:
-                  review && sol === 1 ? "Conflicting scope" : "none",
+                  (review || correction) && sol === 1
+                    ? "Conflicting scope"
+                    : "none",
                 citations: p.refs,
               }),
             };
@@ -407,13 +417,53 @@ for (const variant of [
           assert.equal(w.role, "astra");
           assert.equal(w.effort, req.effort);
           if (p.action === "resolve") {
-            assert(review);
+            assert(review || correction);
             return {
               id: randomUUID(),
               text: JSON.stringify({
                 reference: p.reference,
                 decision: "proceed",
                 resolution: "Use the scoped criteria",
+              }),
+            };
+          }
+          if (
+            correction &&
+            p.action === "decide" &&
+            p.payload.key.startsWith("accept/") &&
+            attempts === 1
+          ) {
+            assert(!resumed);
+            const receipt = randomUUID();
+            separate.run(
+              "INSERT INTO native_sends VALUES(?,?,?,?,?)",
+              id,
+              req.id,
+              hash("account"),
+              hash("offline"),
+              Date.now(),
+            );
+            separate.run(
+              "INSERT INTO native_usage VALUES(?,?,?)",
+              id,
+              receipt,
+              "{}",
+            );
+            return { id: receipt, text: "{}" };
+          }
+          if (p.action === "correction") {
+            assert(
+              correction &&
+                resumed &&
+                attempts === 1 &&
+                p.patch.includes("loader.mjs"),
+            );
+            return {
+              id: randomUUID(),
+              text: JSON.stringify({
+                reference: p.reference,
+                decision: "correct",
+                instructions: "Improve the error message",
               }),
             };
           }
@@ -459,11 +509,23 @@ for (const variant of [
             finding: marker,
             identity: p.identity,
           });
-        if (p.action === "implement")
-          return reply({
-            binding: p.binding,
-            files: solution(profile.files, scenario, !attempts++ && !review),
-          });
+        if (p.action === "implement") {
+          const files = solution(
+            profile.files,
+            scenario,
+            !attempts++ && !review && !correction,
+          );
+          if (correction && attempts === 1)
+            files["loader.mjs"] = files["loader.mjs"].replace(
+              "Invalid port",
+              "Bad port",
+            );
+          if (correction && attempts === 2) {
+            assert.equal(p.feedback.instructions, "Improve the error message");
+            assert.equal(p.feedback.resolution, "Use the scoped criteria");
+          }
+          return reply({ binding: p.binding, files });
+        }
         assert.equal(p.action, "assess");
         const pass = p.check ? p.check.passed : true;
         return reply({
@@ -651,11 +713,15 @@ for (const variant of [
         await service.next();
         await wait(12);
         const job = desk.status().jobs[0];
-        if (review && job.state === "blocked" && !resumed) {
+        if ((review || correction) && job.state === "blocked" && !resumed) {
           if (job.workers.some((w) => w.gb && w.phase !== "released")) continue;
           assert(post);
-          assert.equal(job.continuation, "report", JSON.stringify(job));
-          assert.equal(job.money.calls, 4);
+          assert.equal(
+            job.continuation,
+            correction ? "correction" : "report",
+            JSON.stringify(job),
+          );
+          assert.equal(job.money.calls, correction ? 5 : 4);
           assert.equal(await service.next(), false);
           fleet.db.db.exec("DROP TRIGGER legacy_shape");
           assert.equal(
@@ -793,8 +859,31 @@ for (const variant of [
         );
       assert.equal(await service.next(), false);
       assert.equal(j.money.held, 213 * (2 + 3 * attempts));
-      if (scenario === "bug" && !review) assert.equal(j.checks[0].passed, 0);
-      assert.equal(j.workers.filter((w) => w.role === "developer").length, 1);
+      if (correction) {
+        assert(resumed && planSends === 1 && attempts === 2);
+        assert.equal(j.money.calls, 8);
+        assert.notEqual(j.checks[0].digest, j.checks[1].digest);
+        assert.equal(j.checks[1].digest, j.result.revision);
+        assert.equal(
+          separate.one(
+            "SELECT result FROM turns WHERE key LIKE 'decision/accept/%' ORDER BY rowid LIMIT 1",
+          )?.result,
+          "{}",
+        );
+        assert.equal(
+          separate.all("SELECT 1 FROM turns WHERE key LIKE 'verify/%'").length,
+          2,
+        );
+        assert.equal(
+          separate.all("SELECT 1 FROM correction_recovery").length,
+          1,
+        );
+      } else if (scenario === "bug" && !review)
+        assert.equal(j.checks[0].passed, 0);
+      assert.equal(
+        j.workers.filter((w) => w.role === "developer").length,
+        correction ? 2 : 1,
+      );
       assert.equal(j.workers.filter((w) => w.role === "flash").length, 2);
       assert.equal(
         j.workers.filter((w) => w.role === "reviewer").length,

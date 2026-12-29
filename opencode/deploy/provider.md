@@ -20,6 +20,12 @@ When Sol reports conflicting findings, Astra must state a resolution tied to tho
 
 For older blocked requests, **Ask Astra to resolve disagreement** offers a separate decision after an empty response to a conflicting brief. **Continue from verified test evidence** rechecks a passing first attempt that stopped on the single-hash representation. Both require owner confirmation, keep earlier sends and limits, and open one fresh 30-minute window. Neither action accepts a patch. If the project and goal do not match, correct the goal before running it. Never resubmit an uncertain send.
 
+### When Astra declines a tested patch
+
+A final refusal stays attached to that candidate. Within the existing limits, Astra can separately request a specific correction or stop. Its decision must reference the exact goal, earlier resolution if any, candidate, replay and Sol brief. A missing or invalid decision stops the task. A correction requires a new developer session and grant. Each replacement must pass the registered test, independent assessments, fresh test replay and a new Astra acceptance decision. The controller rejects previously declined candidate revisions.
+
+An older blocked first attempt may show **Ask Astra to request a correction or stop**. This requires a completed refusal, verified checks and released workers. Confirming once opens a 30-minute window for the same task, retaining all previous calls, attempts and worker grants. Reloading does nothing. If Astra stops, review the scope before deciding whether to submit a different request.
+
 ## Before rollout
 
 Review the rendered changes against main. The existing controller, worker environment and admission image must all use the same new digest as the installer and sender. The ordinary OpenCode manifest stays byte-identical. The separate CLI uses its existing pinned 2.6.1 image. The additional deployment has no Service, Ingress or service account token. Its policy denies inbound network traffic and permits cluster DNS and public IPv4 HTTPS. It does not provide a DNS name allowlist. The sender fixes the DeepSeek destinations. The plugin checks the exact ChatGPT responses URL and primary request. No worker or controller egress is added.

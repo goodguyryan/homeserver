@@ -54,6 +54,7 @@ export class Desk {
     fleet.db.db.exec(
       `CREATE TABLE IF NOT EXISTS plan_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
        CREATE TABLE IF NOT EXISTS review_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS correction_recovery(task TEXT PRIMARY KEY,message TEXT UNIQUE NOT NULL,requested INTEGER NOT NULL,previousPolicy TEXT NOT NULL,previousError TEXT,previousEnd INTEGER NOT NULL);
        CREATE TABLE IF NOT EXISTS development_errors(id TEXT PRIMARY KEY,error TEXT NOT NULL);
        CREATE TABLE IF NOT EXISTS development(id TEXT PRIMARY KEY,scope TEXT UNIQUE,request TEXT,state TEXT,created INTEGER,result TEXT);
        CREATE TABLE IF NOT EXISTS development_end(id TEXT PRIMARY KEY REFERENCES development(id),finished INTEGER NOT NULL);`,
@@ -319,11 +320,20 @@ export class Desk {
       WHERE d.id=? AND t.state='blocked' AND d.state='blocked' AND a.cancelled=1
       AND json_extract(a.policy,'$.approval')='owner/run/'||d.id
       AND x.state='done' AND q.state='done' AND q.reply=x.reply AND q.result=x.result
-      AND NOT EXISTS (SELECT 1 FROM review_recovery WHERE task=d.id)
+      AND NOT EXISTS (SELECT 1 FROM correction_recovery WHERE task=d.id)
+      AND (x.key='decision/accept/'||r.attempt OR NOT EXISTS (SELECT 1 FROM review_recovery WHERE task=d.id))
       AND NOT EXISTS (SELECT 1 FROM leases WHERE task=d.id AND released IS NULL)
       AND NOT EXISTS (SELECT 1 FROM turns WHERE task=d.id AND state!='done')
       AND NOT EXISTS (SELECT 1 FROM attempts WHERE task=d.id AND number>1)
-      AND ((x.key='decision/resolve' AND w.slot='astra' AND t.digest IS NULL
+      AND ((x.key='decision/accept/'||r.attempt AND w.slot='astra' AND w.role='astra'
+         AND EXISTS(SELECT 1 FROM native_usage WHERE message=x.message)
+         AND (SELECT count(DISTINCT worker) FROM verdicts WHERE task=d.id AND digest=t.digest AND attempt=r.attempt
+          AND role IN ('tester','reviewer') AND json_extract(result,'$.outcome')='pass')=2
+         AND EXISTS(SELECT 1 FROM turns WHERE task=d.id AND key='verify/1' AND state='done'
+          AND json_extract(result,'$.passed')=1 AND json_extract(result,'$.identity.task')=d.id
+          AND json_extract(result,'$.identity.attempt')=r.attempt AND json_extract(result,'$.identity.revision')=t.digest
+          AND json_extract(result,'$.logHash')=json_extract(substr(x.prompt,4),'$.payload.proposal.verified')))
+        OR (x.key='decision/resolve' AND w.slot='astra' AND t.digest IS NULL
          AND NOT EXISTS(SELECT 1 FROM attempts WHERE task=d.id)
          AND EXISTS(SELECT 1 FROM native_usage WHERE message=x.message))
         OR (x.key IN ('tester/report/1','reviewer/report/1') AND w.slot=w.role||'-1'
@@ -346,6 +356,18 @@ export class Desk {
       }
       const check = JSON.parse(String(row.outcome)),
         prompt = JSON.parse(String(row.prompt).slice(3));
+      if (row.key === "decision/accept/" + row.attempt) {
+        const identity = {
+          task: id,
+          attempt: row.attempt,
+          revision: row.digest,
+        };
+        assert.deepEqual(v, {});
+        assert.equal(check.passed, true);
+        assert.deepEqual(check.identity, identity);
+        assert.deepEqual(prompt.payload.proposal.identity, identity);
+        return Object.assign(row, { stage: "correction" });
+      }
       if (
         check.passed === true &&
         v.outcome === "pass" &&
@@ -378,7 +400,9 @@ export class Desk {
       db.run(
         kind === "plan"
           ? "INSERT INTO plan_recovery VALUES(?,?,?,?,?,?)"
-          : "INSERT INTO review_recovery VALUES(?,?,?,?,?,?)",
+          : "stage" in old && old.stage === "correction"
+            ? "INSERT INTO correction_recovery VALUES(?,?,?,?,?,?)"
+            : "INSERT INTO review_recovery VALUES(?,?,?,?,?,?)",
         id,
         old.message,
         now,
@@ -565,14 +589,16 @@ export class Desk {
             r.id,
             last.key === "resolution"
               ? "Astra did not provide a verified resolution. Check the disagreement before proceeding."
-              : String(last.key).startsWith("decision/") &&
-                  String(last.result).replace(/\s/g, "") === "{}"
-                ? "Astra declined " +
-                  String(last.key).slice(9) +
-                  ". Review the goal and project scope."
-                : "Stopped at " +
-                  last.key +
-                  ". Check the provider evidence and worker status.",
+              : String(last.key).startsWith("correction/")
+                ? "Astra did not authorize a correction. The candidate remains declined."
+                : String(last.key).startsWith("decision/") &&
+                    String(last.result).replace(/\s/g, "") === "{}"
+                  ? "Astra declined " +
+                    String(last.key).slice(9) +
+                    ". Review the goal and project scope."
+                  : "Stopped at " +
+                    last.key +
+                    ". Check the provider evidence and worker status.",
           );
         this.close(r.id, "blocked");
       })

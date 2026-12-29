@@ -109,7 +109,7 @@ test("authenticated page rejects ordinary chat, cross-origin requests and disabl
 
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
-import { checkedResolution } from "./resolution.js";
+import { checkedResolution, checkedCorrection } from "./resolution.js";
 
 test("resolution requires an explicit Astra decision bound to the disagreement", () => {
   const ref = "a".repeat(64),
@@ -202,4 +202,23 @@ test("switching registered revisions isolates unsent goals, including after a re
   await refresh();
   assert.equal(field("#objective").value, "Remove duplicate labels");
   assert.equal(writes, 0);
+});
+
+test("a refusal requires specific Astra instructions for that exact candidate before a correction", () => {
+  const reference = "a".repeat(64),
+    answer = {
+      reference,
+      decision: "correct",
+      instructions: "Handle empty strings",
+    };
+  assert.equal(checkedCorrection(answer, reference), answer.instructions);
+  for (const value of [
+    {},
+    { ...answer, decision: "stop" },
+    { ...answer, reference: "b".repeat(64) },
+    { ...answer, instructions: " " },
+    { ...answer, instructions: "x".repeat(513) },
+    { ...answer, approve: true },
+  ])
+    assert.throws(() => checkedCorrection(value, reference));
 });

@@ -118,7 +118,7 @@ spec:
         variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
       message: Only the managed dispatcher and disposable template are permitted
     - expression: >-
-        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea' &&
+        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:e8f12902e1c7f1b64889b53fce7510a0e1d3d8395d90e10e2212185ca450f62d' &&
         variables.c.command == ['/isolate','node','dist/worker.js'] &&
         !has(variables.c.args) && !has(variables.c.lifecycle) &&
         !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
@@ -257,7 +257,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:e8f12902e1c7f1b64889b53fce7510a0e1d3d8395d90e10e2212185ca450f62d
           command: ["node","dist/controller.js"]
           securityContext:
             readOnlyRootFilesystem: true
@@ -266,7 +266,7 @@ spec:
               drop: [ALL]
           env:
             - name: WORKER_IMAGE
-              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea
+              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:e8f12902e1c7f1b64889b53fce7510a0e1d3d8395d90e10e2212185ca450f62d
             - name: OPENCODE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -364,7 +364,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       initContainers:
         - name: install
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:e8f12902e1c7f1b64889b53fce7510a0e1d3d8395d90e10e2212185ca450f62d
           command: ["node","dist/provider-main.js","install"]
           securityContext: &locked
             readOnlyRootFilesystem: true
@@ -402,7 +402,7 @@ spec:
             - {name: account, mountPath: /home/opencode}
             - {name: temp, mountPath: /tmp}
         - name: sender
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:bd94e3ffe3ddf7a41299ac0ffddeb45240749286ee6e4d5b91ead7255b2addea
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:e8f12902e1c7f1b64889b53fce7510a0e1d3d8395d90e10e2212185ca450f62d
           command: ["node","dist/provider-main.js","serve"]
           securityContext: *locked
           resources:

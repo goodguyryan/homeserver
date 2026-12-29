@@ -375,9 +375,11 @@ async function refreshLive() {
       if (j.error) add(row, "p", j.error);
       if (j.continuation) {
         const label =
-          j.continuation === "resolution"
-            ? "Ask Astra to resolve disagreement"
-            : "Continue from verified test evidence";
+          j.continuation === "correction"
+            ? "Ask Astra to request a correction or stop"
+            : j.continuation === "resolution"
+              ? "Ask Astra to resolve disagreement"
+              : "Continue from verified test evidence";
         add(row, "button", label).onclick = () => {
           if (
             confirm(
