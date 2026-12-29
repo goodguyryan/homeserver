@@ -49,7 +49,9 @@ The native model switch and prompt endpoints were used. The browser reached its 
 
 ## Automated checks and checkpoint
 
-Run from the root. The last command is a read-only replay of the private evidence on the admin machine. The log is ignored by Git. The replay checks model order, evidence and brief linkage, unique UIDs, receipts, refusal and release.
+Run from the root. The CLI tests use scripted responses to check that both primaries receive an unresolved disagreement and that a citation outside the reports blocks the answer. They do not measure how a model would resolve a real conflict.
+
+The last command is a read-only replay of the private evidence on the admin machine. The log is ignored by Git. The replay checks model order, evidence and brief linkage, unique UIDs, receipts, refusal and release. Its text checks target this recorded example, including `80abc` and the wording of the edit refusal. A new investigation can produce a different valid example and needs separate review.
 
 ```powershell
 Push-Location opencode/managed

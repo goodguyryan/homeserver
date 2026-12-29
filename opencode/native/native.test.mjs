@@ -98,10 +98,20 @@ test("a steering prompt cannot release an earlier plan and an API key cannot aut
   await hooks["http.response"](first);
   assert.equal(first.response.status, 409);
   assert.match(await first.response.text(), /Stale primary/);
+  // Restore a matching turn so that only the authentication method differs.
+  hooks.prompt({
+    sessionID,
+    messageID: "msg_first",
+    prompt: { text: "Trace the port" },
+  });
   auth = "key";
   const other = make();
   await hooks["http.request"](other);
   assert.equal(other.response.status, 409);
+  auth = "oauth";
+  const restored = make();
+  await hooks["http.request"](restored);
+  assert.equal(restored.response, undefined);
 });
 
 test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and replay", async (t) => {
@@ -122,6 +132,8 @@ test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and
     JSON.stringify({ ...profile(), providers: undefined }),
   );
   let failed = false;
+  let invalidCitation = false;
+  const conflict = "The caller and parser reports disagree about empty PORT.";
   const plans = [];
   const sign = (x) => createHmac("sha256", secret).update(x).digest("hex");
   const server = createServer(async (req, res) => {
@@ -160,8 +172,12 @@ test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and
     if (JSON.stringify(b.input).includes("PRIVATE"))
       return JSON.stringify({
         brief: "fallback 38762",
-        citations: ["main.mjs:3", "config.mjs:2"],
-        disagreements: "none",
+        citations: [
+          "main.mjs:3",
+          "config.mjs:2",
+          ...(invalidCitation ? ["config.mjs:999"] : []),
+        ],
+        disagreements: conflict,
       });
     return "Answer from brief";
   });
@@ -199,7 +215,7 @@ test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and
   };
   for (const role of ["astra", "sol"]) {
     const q = await create();
-    const m = model(role, "medium");
+    const m = { ...model(role), variant: "medium" };
     await api.session.switchModel({ ...q, model: m });
     let index = site.requests.length;
     const reply = await prompt(
@@ -220,7 +236,9 @@ test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and
     assert(JSON.stringify(calls[1]).includes("PRIVATE0"));
     assert(!JSON.stringify(calls[2]).includes("PRIVATE"));
     assert(JSON.stringify(calls[2]).includes("fallback 38762"));
+    assert(JSON.stringify(calls[2]).includes(conflict));
     assert.equal(plans.at(-1).primary, "openai/" + m.id);
+    assert.equal(plans.at(-1).variant, "medium");
     await api.session.get(q);
     await prompt(q, "Why does that happen?");
     await prompt(q, "Hello!");
@@ -259,12 +277,22 @@ test("native 2.6.1 selector, gated plans, Sol-first evidence, blocked launch and
     assert.equal(m.finish, "error");
     assert(!JSON.stringify(m).includes("UNVERIFIED"));
   }
-  failed = true;
   mode = "plan";
+  invalidCitation = true;
+  const start = site.requests.length;
+  const rejected = await prompt(await create(), "Trace the port");
+  assert.equal(rejected.finish, "error");
+  assert.match(JSON.stringify(rejected), /Delegation failed/);
+  assert.deepEqual(
+    site.requests.slice(start).map((x) => x.model),
+    [model("astra").id, model("sol").id],
+  );
+  invalidCitation = false;
+  failed = true;
   const m = await prompt(await create(), "Trace the port");
   assert.equal(m.finish, "error");
   assert.match(JSON.stringify(m), /Delegation failed/);
-  assert.equal(plans.length, 3);
+  assert.equal(plans.length, 4);
   assert.equal(
     readFileSync(join(directory, "main.mjs"), "utf8"),
     files["main.mjs"],

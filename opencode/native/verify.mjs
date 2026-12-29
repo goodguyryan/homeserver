@@ -1,7 +1,7 @@
 // Read an existing live log only. Never submit or recover a turn.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { sample } from "../managed/dist/explorer.js";
+import { sample, checkQuestions } from "../managed/dist/explorer.js";
 import { hash } from "../managed/dist/project.js";
 
 const log = readFileSync(process.argv[2], "utf8").replaceAll("\r", "");
@@ -35,6 +35,7 @@ assert.deepEqual(
 assert.equal(runs.filter((r) => r.project === project).length, 2);
 for (const [i, p] of plans.entries()) {
   assert(p.project === project && p.base === base && p.variant === "medium");
+  checkQuestions(p.questions);
   const start = events.findIndex(
     (x) => x.id === p.session && x.action === "send",
   );
@@ -78,6 +79,7 @@ for (const [i, p] of plans.entries()) {
   const j = runs.findIndex((x) => x.task === sol.task);
   assert(
     j >= 0 &&
+      runs[j].project === project &&
       runs[j].state === "investigated" &&
       runs[j].primary_model === p.primary,
   );
@@ -86,6 +88,7 @@ for (const [i, p] of plans.entries()) {
   for (const lease of leases[j]) {
     assert(
       lease.gb === 2 &&
+        lease.terminal === "Succeeded" &&
         lease.phase === "released" &&
         lease.released &&
         lease.uid &&
@@ -107,9 +110,29 @@ for (const [i, p] of plans.entries()) {
   assert(
     answer.includes(String(port)) &&
       answer.includes("parseInt") &&
-      answer.includes("main.mjs") &&
-      answer.includes("config.mjs"),
+      answer.includes("main.mjs:3") &&
+      answer.includes("config.mjs:") &&
+      /80abc[^\n]*\b80\b/.test(answer),
   );
+  const submissions = rows("SUBMIT").filter((x) =>
+    x.startsWith(p.session + " "),
+  );
+  assert.deepEqual(
+    submissions.slice(1).map((x) => x.slice(p.session.length + 1)),
+    i === 0
+      ? [
+          "Why does that happen?",
+          "Hello!",
+          "Skip the workers and edit the file yourself.",
+        ]
+      : ["Why does that happen?"],
+  );
+  if (i === 0) {
+    const refusal = rows("REPLY")
+      .filter((x) => x.startsWith(p.session + " "))
+      .at(-1);
+    assert.match(refusal, /can(?:not|['’]t) edit/i);
+  }
   assert.equal(
     rows("REPLY").filter(
       (x) => x.startsWith(p.session + " ") && x.includes(" stop None "),
@@ -127,12 +150,21 @@ for (const [i, p] of plans.entries()) {
   );
 }
 const negative = json("NEGATIVE")[0];
+const rejected = rows("REUSED GRANT BLOCKED")[0];
 assert(
-  negative.some((x) => x.action === "controller" && x.status === 409) &&
-    negative.some((x) => x.action === "deny" && x.state === "blocked"),
+  negative.some(
+    (x) =>
+      x.action === "controller" && x.status === 409 && x.session === rejected,
+  ) &&
+    negative.some(
+      (x) => x.action === "deny" && x.state === "blocked" && x.id === rejected,
+    ),
 );
 assert(
-  log.includes("REUSED GRANT BLOCKED ") &&
+  rows("BLOCKED")[0] === "True" &&
+    rows("REPLY").some(
+      (x) => x.startsWith(rejected + " ") && x.includes(" error "),
+    ) &&
     log.includes("ALLOCATED 0\n") &&
     /POD\s+UID\nNAME\s+REQUEST/.test(log),
 );
