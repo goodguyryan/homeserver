@@ -4,9 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-// OpenCode's ChatGPT token-sharing integration uses the Responses URL.
-// A matching URL alone cannot distinguish subscription and API-key traffic.
-const subscription = "https://api.openai.com/v1/responses";
+import { authorize, routes, subscription } from "./protocol.mjs";
 const sol = "gpt-6.2-sol";
 const fingerprint = (m) =>
   m.providerID + "/" + m.id + "@" + (m.variant ?? "default");
@@ -25,7 +23,17 @@ const questions = {
   maxItems: 3,
 };
 const blocked = "Delegation failed. No verified brief is available.";
-const permitted = (s, hasBrief) => {
+// Leave margin below the pod's 1500 character / eight reference hard limits.
+// The signer binds the complete question and this instruction, never a
+// truncated assignment. The original tool arguments remain in native history.
+export const reportLimit =
+  "\nFinal report only: finding under 900 characters, 1-5 exact path:line citations, no ranges. Keep the key values.";
+export function assignment(question) {
+  assert(question.length + reportLimit.length <= 400);
+  return question + reportLimit;
+}
+// Historical sample policy only. Workspaces classify intent in workspace.mjs.
+const sampleIntent = (s, hasBrief) => {
   if (
     /^(hello|hi|hey|thanks|thank you|good morning|how are you)[!.? ]*$/i.test(s)
   )
@@ -45,26 +53,10 @@ const permitted = (s, hasBrief) => {
     return "followup";
   return "plan";
 };
-// Preflight the entire planning response before the app can display any text.
-// Only replay the one authorized call, dropping preambles and reasoning.
-export async function planning(response) {
-  const stream = await response.text();
-  assert(stream.length < 1048576);
-  const events = stream
-    .split(/\r?\n/)
-    .filter((l) => l.startsWith("data:") && !l.includes("[DONE]"))
-    .map((l) => JSON.parse(l.slice(5)));
-  const completed = events.find(
-    (e) => e.type === "response.completed",
-  )?.response;
-  const calls = events.filter(
-    (e) =>
-      e.type === "response.output_item.done" && e.item.type === "function_call",
-  );
-  assert(completed?.status === "completed" && calls.length === 1);
-  const item = calls[0].item;
-  assert(item.name === "investigate" && item.call_id && item.id);
-  const { questions: q } = JSON.parse(item.arguments);
+function validate(args) {
+  const input = JSON.parse(args);
+  assert.deepEqual(Object.keys(input), ["questions"]);
+  const { questions: q } = input;
   assert(
     Array.isArray(q) &&
       [2, 3].includes(q.length) &&
@@ -75,62 +67,14 @@ export async function planning(response) {
       new Set(q.map((x) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")))
         .size === q.length,
   );
-  const event = (type, data) =>
-    "event: " + type + "\ndata: " + JSON.stringify({ type, ...data }) + "\n\n";
-  const base = {
-    id: completed.id,
-    model: completed.model,
-    created_at: completed.created_at,
-    object: "response",
-  };
-  const call = {
-    type: "function_call",
-    name: "investigate",
-    id: item.id,
-    call_id: item.call_id,
-    arguments: JSON.stringify({ questions: q }),
-    status: "completed",
-  };
-  const body =
-    event("response.created", {
-      response: { ...base, status: "in_progress", output: [] },
-    }) +
-    event("response.output_item.added", {
-      output_index: 0,
-      item: { ...call, arguments: "", status: "in_progress" },
-    }) +
-    event("response.function_call_arguments.delta", {
-      output_index: 0,
-      item_id: call.id,
-      delta: call.arguments,
-    }) +
-    event("response.output_item.done", { output_index: 0, item: call }) +
-    event("response.completed", {
-      response: {
-        ...base,
-        status: "completed",
-        usage: completed.usage,
-        output: [call],
-      },
-    });
-  return {
-    stream: new Response(body, {
-      headers: { "content-type": "text/event-stream" },
-    }),
-    call,
-  };
-}
 
+  return q;
+}
 export function investigationPlugin(
   { project, secret, base, directory, host, audit = () => {} },
   fixture,
 ) {
-  if (fixture)
-    assert(
-      /^http:\/\/127\.0\.0\.1:\d+\/subscription\/v1\/responses$/.test(
-        fixture.url,
-      ),
-    );
+  const allowed = routes(fixture);
   const sign = (x) => createHmac("sha256", secret).update(x).digest("hex");
   return {
     id: "phase4a.native",
@@ -184,7 +128,7 @@ export function investigationPlugin(
           input = JSON.stringify({
             revision: t.tree?.revision,
             message: t.message,
-            reports,
+            reports: host ? host.indexReports(reports, t.tree) : reports,
           });
         assert(!solTurns.has(sessionID));
         solTurns.set(sessionID, input);
@@ -205,6 +149,7 @@ export function investigationPlugin(
           const result = JSON.parse(
             text(m).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""),
           );
+          if (host) return host.checkBrief(reports, result);
           const { brief, citations, disagreements } = result;
           assert(
             typeof brief === "string" &&
@@ -267,7 +212,7 @@ export function investigationPlugin(
             call: c.id,
             primary,
             variant,
-            questions: input.questions,
+            questions: host ? input.questions.map(assignment) : input.questions,
             base: content,
           };
           const signature = sign(JSON.stringify(plan));
@@ -331,7 +276,7 @@ export function investigationPlugin(
           assert(
             reports.length === input.questions.length &&
               reports.every(
-                (x, i) => x.uid && x.question === input.questions[i],
+                (x, i) => x.uid && x.question === plan.questions[i],
               ) &&
               new Set(reports.map((x) => x.uid)).size === reports.length,
           );
@@ -381,17 +326,31 @@ export function investigationPlugin(
         }
       }
       await ctx.tool.transform((editor) => {
-        for (const x of editor.list()) editor.remove(x.id);
+        for (const x of editor.list())
+          if (!host || x.id !== "question") editor.remove(x.id);
         editor.add({
           name: "investigate",
           input: {
             type: "object",
-            properties: { questions },
+            properties: {
+              questions: host
+                ? {
+                    ...questions,
+                    items: {
+                      type: "string",
+                      maxLength: 400 - reportLimit.length,
+                    },
+                  }
+                : questions,
+            },
             required: ["questions"],
             additionalProperties: false,
           },
           description:
-            "Authorize two or three independent read-only pod searches. Return Sol's brief, citations and disagreements.",
+            "Authorize two or three independent read-only pod searches. Return Sol's brief, citations and disagreements." +
+            (host
+              ? " Each question must be one focused sentence under 180 characters."
+              : ""),
           options: { permission: "investigate", codemode: false },
           execute,
         });
@@ -446,13 +405,29 @@ export function investigationPlugin(
             fixture?.log?.(String(err.stack));
           }
         } else {
-          t.state = permitted(s, verified.has(e.sessionID));
+          t.state = sampleIntent(s, verified.has(e.sessionID));
           if (t.state === "plan") verified.delete(e.sessionID);
         }
       });
+      if (host)
+        await session.hook("compaction", (e) => {
+          e.tools = {};
+        });
       await session.hook("context", (e) => {
         const t = turns.get(e.sessionID);
-        if (e.agent !== "coordinator" || t?.state !== "plan") e.tools = {};
+        const permittedTool =
+          e.agent !== "coordinator"
+            ? null
+            : t?.state === "plan"
+              ? "investigate"
+              : host && t?.state === "chat"
+                ? "question"
+                : null;
+        e.tools = Object.fromEntries(
+          Object.entries(e.tools ?? {}).filter(
+            ([name]) => name === permittedTool,
+          ),
+        );
         if (host && t && e.agent === "coordinator") {
           t.model ??= fingerprint(e.model);
           // Native history remains visible. Never feed a previous revision's
@@ -493,80 +468,42 @@ export function investigationPlugin(
             : "Route or authority denied.",
         );
         try {
-          if (host && t?.state === "refuse") {
+          if (host && e.kind === "primary" && t?.state === "refuse") {
             e.response = error(
               "This workspace is read-only. I can investigate the code and explain a change, but cannot make edits or generate a patch.",
             );
             return;
           }
+          const compact = host && e.kind === "compaction";
+          assert(e.kind === "primary" || compact);
           assert(
-            e.kind === "primary" &&
-              e.model.providerID === "openai" &&
-              (host || ["gpt-6.3-astra", sol].includes(e.model.id)),
+            host ||
+              (e.model.providerID === "openai" &&
+                ["gpt-6.3-astra", sol].includes(e.model.id)),
           );
-          stage = "subscription endpoint";
-          assert(
-            r.method === "POST" &&
-              r.url === (fixture?.url ?? subscription) &&
-              !r.headers.has("x-api-key") &&
-              !r.headers.has("api-key"),
-          );
-          if (!fixture) {
-            stage = "OAuth";
-            const link = await ctx.integration.connection.active("openai");
-            assert(
-              link?.type === "credential" &&
-                link.method === "oauth" &&
-                !link.status,
-            );
-            stage = "subscription authorization";
-            assert(
-              link.id &&
-                r.headers.has("authorization") &&
-                r.headers.get("thread-id") === id &&
-                r.headers.get("x-client-request-id") === id &&
-                !r.headers.has("content-encoding"),
-            );
-            stage = "eligible subscription model";
-            const source = (
-              await ctx.provider.list({ location: { directory } })
-            ).data.find((x) => x.id === "openai");
-            const selected = (
-              await ctx.model.list({ location: { directory } })
-            ).data.find(
-              (x) => x.providerID === "openai" && x.id === e.model.id,
-            );
-            assert(
-              source?.settings?.transport === "http" &&
-                !("apiKey" in source.settings) &&
-                selected?.enabled &&
-                selected.modelID === e.model.id &&
-                selected.cost.length === 0 &&
-                selected.settings?.compaction?.type === "summary" &&
-                !("apiKey" in selected.settings) &&
-                !Object.keys(source.headers ?? {}).some((x) =>
-                  /^(authorization|x-api-key|api-key)$/i.test(x),
-                ),
-            );
-          }
-          stage = "body";
-          const b = await r.clone().json();
-          assert(
-            b.model === e.model.id &&
-              b.stream &&
-              !b.previous_response_id &&
-              !b.conversation &&
-              !b.background,
-          );
-          stage = "storage";
-          if (!fixture) assert(b.store === false);
+          const route = allowed.get(e.model.providerID);
+          const b = await authorize(ctx, directory, route, e, (x) => {
+            stage = x;
+          });
           stage = "agent";
-          if (e.agent === "sol") {
+          if (compact) {
+            stage = "compaction requires the current primary and no tools";
+            const s = await session.get({ sessionID: id });
             assert(
-              e.model.id === sol &&
+              same(s) &&
+                s.agent === "coordinator" &&
+                fingerprint(s.model) === fingerprint(e.model) &&
+                !b.tools.length,
+            );
+            if (t) assert(host.head() === t.tree.revision);
+            else host.open();
+          } else if (e.agent === "sol") {
+            assert(
+              e.model.providerID === "openai" &&
+                e.model.id === sol &&
                 solTurns.has(id) &&
                 !b.tools?.length &&
-                b.input.at(-1).content[0].text === solTurns.get(id),
+                b.user === solTurns.get(id),
             );
             solTurns.delete(id);
           } else {
@@ -583,37 +520,43 @@ export function investigationPlugin(
             await active(id, t);
             stage = "tools";
             if (t.state === "plan") {
-              assert(
-                b.tools?.length === 1 && b.tools[0].name === "investigate",
-              );
+              assert(b.tools?.length === 1 && b.tools[0] === "investigate");
               t.state = "planning";
             } else {
-              assert(!b.tools?.length);
+              assert(
+                !b.tools.length ||
+                  (host &&
+                    t.state === "chat" &&
+                    b.tools.length === 1 &&
+                    b.tools[0] === "question"),
+              );
               if (t.state === "brief") {
                 if (host)
                   assert(
                     t.checked &&
-                      JSON.stringify(b.input.at(-1)).includes(
-                        t.checked.result.task,
-                      ),
+                      JSON.stringify(b.result).includes(t.checked.result.task),
                   );
-                assert(
-                  b.input.at(-1).type === "function_call_output" &&
-                    b.input.at(-1).call_id === t.call.call_id,
-                );
+                assert(b.output === t.call.call_id);
               }
-              t.state = "answered";
+              if (t.state !== "chat") t.state = "answered";
             }
           }
           audit({
             action: "send",
+            kind: e.kind,
             id,
             agent: e.agent,
             model: fingerprint(e.model),
             state: t?.state,
           });
           e.request = new Request(r, { redirect: "error" });
-          if (e.agent === "coordinator") requests.set(e.request, t);
+          if (compact)
+            requests.set(e.request, {
+              compact: true,
+              revision: host.head(),
+              model: fingerprint(e.model),
+            });
+          else if (e.agent === "coordinator") requests.set(e.request, t);
           delete e.response;
         } catch (err) {
           if (host && t?.state !== "blocked")
@@ -644,6 +587,20 @@ export function investigationPlugin(
         // streams. Never release an earlier plan as ordinary conversational text.
         const t = requests.get(e.request);
         const response = e.response;
+        if (t?.compact) {
+          const s = await session.get({ sessionID: e.sessionID });
+          if (
+            !same(s) ||
+            s.agent !== "coordinator" ||
+            fingerprint(s.model) !== t.model ||
+            host.head() !== t.revision
+          )
+            e.response = error(
+              "Selection or revision changed during compaction.",
+            );
+          return;
+        }
+        const adapter = allowed.get(e.model.providerID)?.adapter;
         if (e.agent === "coordinator" && response.ok) {
           if (
             !t ||
@@ -669,30 +626,11 @@ export function investigationPlugin(
               "Selection or revision changed during the answer. Start a new turn.",
             );
             try {
-              const body = await response.arrayBuffer();
-              assert(body.byteLength < 4 * 1024 * 1024);
-              const done = new TextDecoder()
-                .decode(body)
-                .split(/\r?\n/)
-                .filter(
-                  (l) =>
-                    l.startsWith("data:") && l.includes("response.completed"),
-                )
-                .map((l) => JSON.parse(l.slice(5)))
-                .filter((e) => e.type === "response.completed");
-              assert(
-                done.length === 1 &&
-                  done[0].response.status === "completed" &&
-                  done[0].response.output.some((x) => x.type === "message") &&
-                  !done[0].response.output.some(
-                    (x) => x.type === "function_call",
-                  ),
-              );
+              const checked = await adapter.answer(response);
               await active(e.sessionID, t);
+              e.request.signal.throwIfAborted();
               host.save(e.sessionID, t.tree, t.checked);
-              e.response = new Response(body, {
-                headers: { "content-type": "text/event-stream" },
-              });
+              e.response = checked;
               audit({
                 action: "released",
                 id: e.sessionID,
@@ -718,7 +656,11 @@ export function investigationPlugin(
         if (t?.state !== "planning" || !response.ok) return;
         try {
           assert(t.state === "planning" && e.agent === "coordinator");
-          const ready = await planning(response);
+          const ready = await adapter.plan(response, (args) => {
+            const questions = validate(args);
+            if (host) questions.forEach(assignment);
+            return questions;
+          });
           assert(
             turns.get(e.sessionID) === t && t.model === fingerprint(e.model),
           );

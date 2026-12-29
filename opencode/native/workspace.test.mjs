@@ -16,9 +16,97 @@ import {
   enableWorkspace,
   nativeServer,
 } from "../managed/dist/investigation.js";
-import { intent } from "./workspace.mjs";
+import { routes } from "./protocol.mjs";
 import { workspaceProfile } from "./profile.mjs";
+import { assignment, reportLimit } from "./plugin.mjs";
+import { intent, indexReports, checkBrief } from "./workspace.mjs";
+test("Sol can cite only observed evidence in the current packet and must cover each report", () => {
+  const reports = ["example/stop.js:1", "lib/defaults.js:1"].map((c) => ({
+    report: { finding: "see example/stop.js:32", citations: [c] },
+  }));
+  const tree = {
+    files: {
+      "example/stop.js": "stop()",
+      "lib/defaults.js": "const delay = 100",
+    },
+  };
+  assert.equal(
+    indexReports(reports, tree)[1].evidence[0].code,
+    tree.files["lib/defaults.js"],
+  );
+  const data = {
+    brief: "A delay",
+    citations: ["R1.1", "R2.1"],
+    disagreements: "none",
+  };
+  assert.deepEqual(checkBrief(reports, data).citations, [
+    "example/stop.js:1",
+    "lib/defaults.js:1",
+  ]);
+  for (const citations of [
+    ["R1.1"],
+    [...data.citations, "example/stop.js:32"],
+    [...data.citations, "R2.2"],
+  ])
+    assert.throws(() => checkBrief(reports, { ...data, citations }));
+  assert.throws(() =>
+    checkBrief(reports, { ...data, brief: "example/stop.js:32" }),
+  );
+});
 
+test("the offline adapter rejects nested, split-identity and unfinished calls before display", async () => {
+  assert(!routes().has("deepseek"));
+  assert.throws(() => routes({ url: "https://example.org", chat: true }));
+  const { adapter } = routes({
+    url: "http://127.0.0.1:4199/subscription/v1/responses",
+    chat: true,
+  }).get("deepseek");
+  const frame = (delta, finish_reason = null) =>
+    "data: " +
+    JSON.stringify({ id: "r", choices: [{ index: 0, delta, finish_reason }] }) +
+    "\n\n";
+  const input = { questions: ["First question?", "Second question?"] };
+  const args = JSON.stringify(input);
+  const call = (name, extra = {}, finish = "tool_calls") =>
+    new Response(
+      frame({ content: "UNVERIFIED" }) +
+        frame({
+          tool_calls: [
+            {
+              id: "c",
+              index: 0,
+              type: "function",
+              function: { name, arguments: args.slice(0, 6) },
+            },
+          ],
+        }) +
+        frame({
+          tool_calls: [
+            { index: 0, function: { arguments: args.slice(6) }, ...extra },
+          ],
+        }) +
+        frame({}, finish),
+    );
+  const parse = (x) => JSON.parse(x).questions;
+  for (const bad of [
+    call("subagent"),
+    call("investigate", { id: "different" }),
+    call("investigate", { index: 1 }),
+    call("investigate", {}, "length"),
+  ])
+    await assert.rejects(adapter.plan(bad, parse));
+  const ready = await adapter.plan(call("investigate"), parse);
+  assert.deepEqual(JSON.parse(ready.call.arguments), input);
+  assert.doesNotMatch(await ready.stream.text(), /UNVERIFIED/);
+  await assert.rejects(adapter.answer(call("investigate", {}, "stop")));
+});
+
+test("bound report instructions fit the signed wire budget without dropping the question", () => {
+  const question = "a".repeat(400 - reportLimit.length);
+  assert.equal(assignment(question), question + reportLimit);
+  assert.throws(() => assignment(question + "b"));
+  assert.match(reportLimit, /900 characters.*1-5 exact path:line/);
+});
 test("mixed requests require fresh evidence and a follow-up needs a scoped brief", () => {
   const prior = { brief: "Workers use the annual tariff." };
   assert.equal(
@@ -33,6 +121,12 @@ test("mixed requests require fresh evidence and a follow-up needs a scoped brief
     intent("How would you explain the tariff in plain English?", undefined),
     "plan",
   );
+  assert.equal(intent("What changed in the latest commit?", prior), "plan");
+  assert.equal(
+    intent("What can you do to explain caching?", undefined),
+    "plan",
+  );
+  assert.equal(intent("How’s it going?", prior), "chat");
   assert.equal(intent("How do I use a different rate?", prior), "plan");
   assert.equal(intent("Thanks, that makes sense", prior), "chat");
   assert.equal(intent("How does it handle repeated failures?", prior), "plan");
@@ -117,8 +211,9 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
   const app = new Hosted(state, fleet),
     spend = app.desk.spend;
   fleet.db.run("UPDATE switch SET enabled=1");
-  const grant = enableWorkspace(fleet.db);
-  let flash = 0;
+  const grant = enableWorkspace(fleet.db, ["openai", "deepseek"]);
+  let flash = 0,
+    hold;
   const sender = new Sender(
     spend,
     () => assert.fail(),
@@ -126,7 +221,12 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     {
       async turn(b, raw) {
         flash++;
+        if (hold) {
+          hold.started();
+          await hold.release;
+        }
         const p = JSON.parse(raw);
+        assert(p.question.endsWith(reportLimit));
         if (!p.context)
           return {
             id: randomUUID(),
@@ -166,6 +266,22 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
   const site = await startServer(state, async (b) => {
     const raw = JSON.stringify(b);
     if (raw.includes("absence control")) return "UNVERIFIED";
+    const template = b.input
+      ?.at(-1)
+      ?.content?.[0]?.text?.match?.(/<template>([\s\S]+?)<\/template>/);
+    if (template) {
+      assert(!b.tools?.length);
+      return template[1]
+        .trim()
+        .split("\n")
+        .filter((l) => l.startsWith("#"))
+        .map((l) => l + "\n- (none)")
+        .join("\n\n");
+    }
+    if (b.tools?.some((t) => t.name === "question")) {
+      assert.equal(b.tools.length, 1);
+      return "conversation";
+    }
     if (b.tools?.length) {
       assert(!raw.includes("RAW "));
       if (flash === 0) assert(!raw.includes("rate " + value));
@@ -183,7 +299,7 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
       assert.equal(b.model, model("sol").id);
       return JSON.stringify({
         brief: "rate " + value,
-        citations: ["lib/cost.js:1"],
+        citations: ["R1.1", "R2.1"],
         disagreements: "none",
       });
     }
@@ -199,12 +315,20 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     JSON.parse(readFileSync(join(state, "config", "opencode", "opencode.json")))
       .providers.openai.settings.baseURL + "/responses";
   const fixture = {
+    chat: true,
     url,
     controller: "http://127.0.0.1:" + server.address().port + "/investigate",
   };
   writeFileSync(
     join(config, "opencode.json"),
-    JSON.stringify({ ...workspaceProfile(), providers: undefined }),
+    JSON.stringify({
+      ...workspaceProfile(),
+      policies: [
+        ...workspaceProfile().policies,
+        { action: "provider.use", resource: "deepseek", effect: "allow" },
+      ],
+      providers: undefined,
+    }),
   );
   writeFileSync(
     join(config, "plugins", "workspace.js"),
@@ -241,6 +365,17 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     new RegExp("Checked " + value),
   );
   await api.session.get(q);
+  await api.session.compact(q);
+  await api.experimental.session.wait(q, {
+    signal: AbortSignal.timeout(15000),
+  });
+  const compacted = await api.session.context(q);
+  const summary = compacted.find((m) => m.type === "compaction");
+  assert(
+    summary && !summary.error,
+    JSON.stringify(compacted.map((m) => [m.type, m.error?.message])),
+  );
+
   assert.match(
     await prompt("Can you explain that in simpler terms?"),
     new RegExp("Checked " + value),
@@ -253,8 +388,12 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     readFileSync(log, "utf8")
       .trim()
       .split("\n")
+      .filter((line) => line.startsWith("{"))
       .map((line) => JSON.parse(line));
   const briefs = events().filter((e) => e.action === "brief");
+  assert(
+    site.requests.some((b) => b.tools?.some((t) => t.name === "question")),
+  );
   assert.equal(briefs.length, 2);
   assert.equal(briefs[0].sol, briefs[1].sol);
   assert.notEqual(briefs[0].sol, session.id);
@@ -307,12 +446,67 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     release();
   }
   const failure = await pending;
+  delayed = undefined;
   assert(!failure.includes("STALE RESULT"));
   assert.match(failure, /Selection|Stale/);
   assert.equal(events().filter((e) => e.action === "released").length, 3);
   assert.equal(pods.size, 0);
   assert.equal(git("status", "--porcelain"), "");
   assert(!existsSync(join(directory, ".opencode")));
+  await api.session.switchModel({ ...q, model: model("flash") });
+  assert.match(
+    await prompt("Trace the pricing computation again."),
+    new RegExp("Checked " + value),
+  );
+  assert.equal(flash, 20);
+  assert.equal(
+    events()
+      .filter((e) => e.action === "released")
+      .at(-1).model,
+    "deepseek/deepseek-flash@default",
+  );
+  // Interrupt a real native tool while the simulated worker is waiting.
+  // The controller must release both leases even if a paid reply arrives late.
+  let unblock, waitForWorker;
+  const workerStarted = new Promise((resolve) => {
+    waitForWorker = resolve;
+  });
+  hold = {
+    started: waitForWorker,
+    release: new Promise((resolve) => {
+      unblock = resolve;
+    }),
+  };
+  try {
+    await api.session.prompt({
+      ...q,
+      text: "Check the source for rounding behavior.",
+    });
+    await Promise.race([
+      workerStarted,
+      wait(12000, null, { ref: false }).then(() =>
+        assert.fail("no worker started"),
+      ),
+    ]);
+    const result = await api.session.interrupt(q);
+    assert(result.interrupted);
+  } finally {
+    hold = undefined;
+    unblock();
+  }
+  await api.experimental.session.wait(q, {
+    signal: AbortSignal.timeout(15000),
+  });
+  // Deletion is only acknowledged after the next independent inventory.
+  const pendingLease = () =>
+    fleet.db.one("SELECT 1 FROM leases WHERE released IS NULL");
+  for (let i = 0; i < 150 && pendingLease(); i++) await wait(40);
+  assert.equal(pods.size, 0);
+  assert.equal(
+    fleet.db.one("SELECT count(*) n FROM leases WHERE released IS NULL").n,
+    0,
+  );
+  assert.equal(events().filter((e) => e.action === "released").length, 4);
   // Same profile, absent workspace plugin. Use the native client and scripted
   // provider to demonstrate the gap without making a paid request.
   const bare = join(state, "unloaded"),
@@ -343,5 +537,5 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
   );
   assert.equal(unguarded.finish, "stop");
   assert.match(JSON.stringify(unguarded.content), /UNVERIFIED/);
-  assert.equal(events().filter((e) => e.action === "released").length, 3);
+  assert.equal(events().filter((e) => e.action === "released").length, 4);
 });

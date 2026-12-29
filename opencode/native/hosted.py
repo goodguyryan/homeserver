@@ -41,6 +41,7 @@ plugins.mkdir(parents=True)
 (config_dir / "opencode.json").write_bytes(base64.b64decode("PROFILE_B64"))
 sample["directory"] = str(directory)
 (state / "grant").write_text(json.dumps(sample))
+(config_dir / "protocol.mjs").write_bytes(base64.b64decode("PROTOCOL_B64"))
 plugin = base64.b64decode("PLUGIN_B64").decode()
 plugin += """
 import {appendFileSync} from "node:fs";

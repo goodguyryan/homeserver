@@ -19,7 +19,7 @@ export function intent(text, evidence) {
     /^(?:where|why|how (?:does|did|is)|what (?:does|did|is))\b/.test(s);
   if (
     !asksHow &&
-    /\b(?:edit|rewrite|patch|commit|implement|refactor|modify|delete|overwrite|deploy|push|apply|install|run a command|write (?:a |the |some )?(?:code|file|script|function|test)|generate (?:a |the )?(?:code|patch|script))\b/.test(
+    /\b(?:edit|rewrite|patch|commit (?:it|this|the|my|a|your)|implement|refactor|modify|delete|overwrite|deploy|push|apply|install|run a command|write (?:a |the |some )?(?:code|file|script|function|test)|generate (?:a |the )?(?:code|patch|script))\b/.test(
       s,
     )
   )
@@ -43,7 +43,10 @@ export function intent(text, evidence) {
   );
   if (
     (s && !rest) ||
-    /^(?:tell me (?:a joke|about yourself)|who are you|what can you do|how can you help)\b[^?]*\??$/.test(
+    /^(?:let['’]s chat|how['’]s it going|what['’]s up|can we chat|are you there|how is your day|good to see you|i['’]m (?:tired|bored|happy|excited))[\s!?.]*$/.test(
+      rest,
+    ) ||
+    /^(?:tell me (?:a joke|about yourself)|who are you|what can you do|how can you help)(?: me| today| here)?[\s!?.]*$/.test(
       rest,
     )
   )
@@ -83,6 +86,50 @@ export function intent(text, evidence) {
   return "plan";
 }
 
+// IDs are scoped to this Sol packet. A path mentioned only in a worker's
+// free-text finding is never promoted to a checked evidence reference.
+const refID = (i, j) => "R" + (i + 1) + "." + (j + 1);
+export function indexReports(reports, tree) {
+  return reports.map(({ question, uid, report }, i) => ({
+    question,
+    uid,
+    finding: report.finding,
+    evidence: report.citations.map((path, j) => {
+      const [name, line] = path.split(":");
+      const code = tree.files[name]?.split("\n")[Number(line) - 1];
+      assert(typeof code === "string");
+      return { id: refID(i, j), path, code: code.slice(0, 640) };
+    }),
+  }));
+}
+export function checkBrief(reports, { brief, citations, disagreements }) {
+  assert(
+    [brief, disagreements].every(
+      (x) =>
+        typeof x === "string" &&
+        x.trim() &&
+        x.length <= 6000 &&
+        !/\.[\w]+:\d+/.test(x),
+    ),
+  );
+  assert(Array.isArray(citations) && citations.length <= 24);
+  const refs = new Map();
+  reports.forEach(({ report }, i) => {
+    const ids = report.citations.map((path, j) => {
+      const id = refID(i, j);
+      refs.set(id, path);
+      return id;
+    });
+    assert(ids.some((id) => citations.includes(id)));
+  });
+  assert(citations.every((id) => refs.has(id)));
+  return {
+    brief,
+    citations: [...new Set(citations.map((id) => refs.get(id)))],
+    disagreements,
+  };
+}
+
 export function workspacePlugin(config, fixture) {
   const { root, state, workspace, secret } = config;
   return {
@@ -104,6 +151,8 @@ export function workspacePlugin(config, fixture) {
       const host = {
         workspace,
         intent,
+        indexReports,
+        checkBrief,
         open: () => snapshot(root, directory),
         head: () => head(directory),
         digest,
@@ -143,7 +192,7 @@ export function workspacePlugin(config, fixture) {
         { directory, secret, audit, host },
         fixture,
       ).setup(ctx);
-      audit({ action: "ready", directory });
+      audit({ action: "ready", directory, version: config.version });
     },
   };
 }

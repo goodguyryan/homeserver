@@ -18,7 +18,11 @@ const read = (name) =>
 const encode = (s) => Buffer.from(s).toString("base64");
 const python = read("hosted.py")
   .replace("PROFILE_B64", encode(JSON.stringify(profile())))
-  .replace("PLUGIN_B64", encode(read("plugin.mjs")));
+  .replace("PROTOCOL_B64", encode(read("protocol.mjs")))
+  .replace(
+    "PLUGIN_B64",
+    encode(read("plugin.mjs").replace('"./protocol.mjs"', '"../protocol.mjs"')),
+  );
 const pin = read("../deploy/render.mjs").match(
   /ghcr\.io\/goodguyryan\/homeserver-opencode@sha256:[a-f0-9]{64}/,
 )[0];

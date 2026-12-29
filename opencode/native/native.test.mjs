@@ -76,6 +76,7 @@ test("a steering prompt cannot release an earlier plan and an API key cannot aut
       body: JSON.stringify({
         model: selected.id,
         store: false,
+        input: [],
         stream: true,
         tools: [{ name: "investigate" }],
       }),
