@@ -193,6 +193,7 @@ export async function run(command: string, effort = "low") {
           return new FlashSender(spend, () => k).managed(w, id, prompt);
         },
       },
+      new FlashSender(spend, key),
     );
     runner.restart();
     const server = callbacks(spend, token("callback"));

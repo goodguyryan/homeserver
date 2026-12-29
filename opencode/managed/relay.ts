@@ -13,6 +13,7 @@ import {
 import { model } from "./server.js";
 import type { Runner, Worker } from "./runner.js";
 import type { Spend } from "./spend.js";
+import { nativeSend, nativeGrant } from "./investigation.js";
 
 // Only the trusted controller and sender can open the node-local SQLite
 // database. The outbox contains references, never URLs, credentials or tools.
@@ -197,6 +198,7 @@ export class Sender {
     readonly spend: Spend,
     private principals: (task: string) => Runner | Promise<Runner>,
     private flash: Pick<FlashSender, "managed">,
+    private explorer?: Pick<FlashSender, "turn">,
   ) {
     queue(spend);
   }
@@ -228,6 +230,31 @@ export class Sender {
       id = String(item.id),
       session = String(item.session);
     try {
+      if (item.op === "search") {
+        assert(this.explorer && Date.now() - Number(item.at) < 65000);
+        const answer = await nativeSend(
+          this.spend,
+          this.explorer,
+          task,
+          session,
+          id,
+        );
+        db.tx(() => {
+          assert(
+            nativeGrant(db, session).task === task &&
+              Buffer.byteLength(answer.text) <= 16384,
+          );
+          assert(
+            db.run(
+              "UPDATE provider_queue SET state='done',reply=?,result=? WHERE id=? AND state='sending'",
+              answer.id,
+              answer.text,
+              id,
+            ).changes,
+          );
+        });
+        return true;
+      }
       assert(Date.now() - Number(item.at) < 30000);
       const start = item.op === "start";
       const w = workerFor(this.spend, task, session, start);
