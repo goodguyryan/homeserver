@@ -4,6 +4,16 @@ export function profile() {
     plugins: ["-opencode.config.instruction"],
     default_agent: "coordinator",
     model: "openai/gpt-6.3-astra",
+    providers: {
+      openai: {
+        settings: {
+          transport: "http",
+          // This is the ChatGPT token-sharing resource in 2.6.1. Explicit
+          // configuration keeps the payload inspectable (no zstd).
+          baseURL: "https://api.openai.com/v1",
+        },
+      },
+    },
     permissions: [deny],
     policies: [
       ...[

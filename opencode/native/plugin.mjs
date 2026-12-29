@@ -4,7 +4,9 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const subscription = "https://chatgpt.com/backend-api/codex/responses";
+// OpenCode's ChatGPT token-sharing integration uses the Responses URL.
+// A matching URL alone cannot distinguish subscription and API-key traffic.
+const subscription = "https://api.openai.com/v1/responses";
 const sol = "gpt-6.2-sol";
 const fingerprint = (m) =>
   m.providerID + "/" + m.id + "@" + (m.variant ?? "default");
@@ -134,6 +136,7 @@ export function investigationPlugin(
     id: "phase4a.native",
     async setup(ctx) {
       const turns = new Map(),
+        requests = new WeakMap(),
         solTurns = new Map(),
         verified = new Set(),
         solSessions = new Map();
@@ -250,6 +253,7 @@ export function investigationPlugin(
               signal: AbortSignal.any([c.signal, AbortSignal.timeout(210000)]),
             },
           );
+          audit({ action: "controller", session: id, status: r.status });
           assert(r.ok);
           const packet = await r.json();
           assert(packet.signature === sign(signature + packet.result));
@@ -319,9 +323,11 @@ export function investigationPlugin(
       await session.hook("prompt", (e) => {
         if (solTurns.has(e.sessionID)) return;
         const s = e.prompt.text?.trim() ?? "";
+        const state = permitted(s, verified.has(e.sessionID));
+        if (state === "plan") verified.delete(e.sessionID);
         turns.set(e.sessionID, {
           message: e.messageID,
-          state: permitted(s, verified.has(e.sessionID)),
+          state,
         });
       });
       await session.hook("context", (e) => {
@@ -332,6 +338,7 @@ export function investigationPlugin(
         const id = e.sessionID,
           t = turns.get(id),
           r = e.request;
+        let stage = "model";
         e.response = error(
           t?.state === "blocked" ? blocked : "Route or authority denied.",
         );
@@ -341,6 +348,7 @@ export function investigationPlugin(
               e.model.providerID === "openai" &&
               ["gpt-6.3-astra", sol].includes(e.model.id),
           );
+          stage = "subscription endpoint";
           assert(
             r.method === "POST" &&
               r.url === (fixture?.url ?? subscription) &&
@@ -348,15 +356,44 @@ export function investigationPlugin(
               !r.headers.has("api-key"),
           );
           if (!fixture) {
+            stage = "OAuth";
             const link = await ctx.integration.connection.active("openai");
             assert(
               link?.type === "credential" &&
                 link.method === "oauth" &&
-                !link.status &&
-                r.headers.has("chatgpt-account-id") &&
-                r.headers.get("originator") === "opencode",
+                !link.status,
+            );
+            stage = "subscription authorization";
+            assert(
+              link.id &&
+                r.headers.has("authorization") &&
+                r.headers.get("thread-id") === id &&
+                r.headers.get("x-client-request-id") === id &&
+                !r.headers.has("content-encoding"),
+            );
+            stage = "eligible subscription model";
+            const source = (
+              await ctx.provider.list({ location: { directory } })
+            ).data.find((x) => x.id === "openai");
+            const selected = (
+              await ctx.model.list({ location: { directory } })
+            ).data.find(
+              (x) => x.providerID === "openai" && x.id === e.model.id,
+            );
+            assert(
+              source?.settings?.transport === "http" &&
+                !("apiKey" in source.settings) &&
+                selected?.enabled &&
+                selected.modelID === e.model.id &&
+                selected.cost.length === 0 &&
+                selected.settings?.compaction?.type === "summary" &&
+                !("apiKey" in selected.settings) &&
+                !Object.keys(source.headers ?? {}).some((x) =>
+                  /^(authorization|x-api-key|api-key)$/i.test(x),
+                ),
             );
           }
+          stage = "body";
           const b = await r.clone().json();
           assert(
             b.model === e.model.id &&
@@ -365,7 +402,9 @@ export function investigationPlugin(
               !b.conversation &&
               !b.background,
           );
+          stage = "storage";
           if (!fixture) assert(b.store === false);
+          stage = "agent";
           if (e.agent === "sol") {
             assert(
               e.model.id === sol &&
@@ -384,7 +423,9 @@ export function investigationPlugin(
             );
             t.model ??= fingerprint(e.model);
             assert(t.model === fingerprint(e.model));
+            stage = "active";
             await active(id, t);
+            stage = "tools";
             if (t.state === "plan") {
               assert(
                 b.tools?.length === 1 && b.tools[0].name === "investigate",
@@ -408,10 +449,17 @@ export function investigationPlugin(
             state: t?.state,
           });
           e.request = new Request(r, { redirect: "error" });
+          if (e.agent === "coordinator") requests.set(e.request, t);
           delete e.response;
         } catch (err) {
           audit({
             action: "deny",
+            stage,
+            subscription: r.url === subscription,
+            authorization: r.headers.has("authorization"),
+            encoding: r.headers.has("content-encoding"),
+            thread: r.headers.get("thread-id") === id,
+            clientRequest: r.headers.get("x-client-request-id") === id,
             id,
             agent: e.agent,
             kind: e.kind,
@@ -422,18 +470,32 @@ export function investigationPlugin(
         }
       });
       await session.hook("http.response", async (e) => {
-        const t = turns.get(e.sessionID);
-        if (
-          t?.state !== "planning" ||
-          e.agent !== "coordinator" ||
-          !e.response.ok
-        )
-          return;
+        // A steering prompt can replace the current turn while the provider
+        // streams. Never release an earlier plan as ordinary conversational text.
+        const t = requests.get(e.request);
         const response = e.response;
-        e.response = error(
-          "The primary did not provide a valid delegation. No answer released.",
-        );
+        if (e.agent === "coordinator" && response.ok) {
+          if (
+            !t ||
+            turns.get(e.sessionID) !== t ||
+            t.model !== fingerprint(e.model)
+          ) {
+            e.response = error("Stale primary turn. No answer released.");
+            return;
+          }
+          if (t.state === "planning")
+            e.response = error(
+              "The primary did not provide a valid delegation. No answer released.",
+            );
+        }
+        audit({
+          action: "response",
+          id: e.sessionID,
+          status: response.status,
+        });
+        if (t?.state !== "planning" || !response.ok) return;
         try {
+          assert(t.state === "planning" && e.agent === "coordinator");
           const ready = await planning(response);
           assert(
             turns.get(e.sessionID) === t && t.model === fingerprint(e.model),
