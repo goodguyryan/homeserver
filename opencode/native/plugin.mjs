@@ -99,6 +99,8 @@ export function investigationPlugin(
         );
         const history = await session.context({ sessionID: id });
         assert(history.findLast((x) => x.type === "user")?.id === t.message);
+        if (t.lease)
+          assert(t.lease.current(), "Stale workspace.native generation");
       };
       async function consolidate(id, reports, t, signal) {
         let sessionID = host ? t.saved?.sol : solSessions.get(id);
@@ -198,12 +200,14 @@ export function investigationPlugin(
           const signal = AbortSignal.any([
             c.signal,
             t.stop.signal,
+            ...(t.lease ? [t.lease.signal] : []),
             AbortSignal.timeout(300000),
           ]);
           signal.throwIfAborted();
           const [primary, variant] = t.model.split("@");
           const plan = {
             project: t.tree?.repository ?? project,
+            ...(t.lease ? { generation: t.lease.generation } : {}),
             ...(host
               ? { workspace: host.workspace, tree: t.tree, issued: Date.now() }
               : {}),
@@ -236,17 +240,16 @@ export function investigationPlugin(
             t.failure =
               "Controller unreachable or worker timeout. Check the private service and worker pool.";
           }
-          const r = await fetch(
+          const endpoint =
             fixture?.controller ??
-              "http://scripted-controller:8082/investigate",
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              redirect: "error",
-              body: JSON.stringify({ plan, signature }),
-              signal: AbortSignal.any([signal, AbortSignal.timeout(210000)]),
-            },
-          );
+            "http://scripted-controller:8082/investigate";
+          const r = await fetch(endpoint, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            redirect: "error",
+            body: JSON.stringify({ plan, signature }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(210000)]),
+          });
           audit({ action: "controller", session: id, status: r.status });
           if (host && !r.ok) {
             const reason = await r.text();
@@ -261,7 +264,42 @@ export function investigationPlugin(
               "Dispatch rejected or explorer failed. Check worker receipts and workspace authorization before retrying.";
           }
           assert(r.ok);
-          const packet = await r.json();
+          let packet;
+          if (t.lease) {
+            assert(r.headers.get("content-type") === "application/x-ndjson");
+            let partial = "";
+            const decoder = new TextDecoder();
+            for await (const chunk of r.body) {
+              partial += decoder.decode(chunk, { stream: true });
+              assert(partial.length <= 131072);
+              const lines = partial.split("\n");
+              partial = lines.pop();
+              for (const line of lines) {
+                assert(!packet);
+                const row = JSON.parse(line);
+                if (row.result) {
+                  packet = row;
+                  continue;
+                }
+                const { nonce, operation } = row;
+                assert(nonce && operation);
+                await active(id, t);
+                signal.throwIfAborted();
+                const answer = sign(
+                  JSON.stringify([signature, nonce, operation]),
+                );
+                const ack = await fetch(new URL("/confirm", endpoint), {
+                  method: "POST",
+                  redirect: "error",
+                  signal,
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ nonce, answer }),
+                });
+                assert(ack.status === 204);
+              }
+            }
+            assert(!partial && packet);
+          } else packet = await r.json();
           assert(packet.signature === sign(signature + packet.result));
           const {
             reports,
@@ -317,6 +355,7 @@ export function investigationPlugin(
           verified.add(id);
           return { content: JSON.stringify({ task, ...brief }) };
         } catch (e) {
+          t?.stop.abort();
           if (fixture) fixture.log?.(String(e.stack));
           audit({ action: "blocked", session: id, stage: t?.state });
           if (t) t.state = "blocked";
@@ -468,6 +507,13 @@ export function investigationPlugin(
             : "Route or authority denied.",
         );
         try {
+          if (host && e.workspace && t) {
+            t.lease ??= e.workspace;
+            assert(
+              t.lease.generation === e.workspace.generation &&
+                t.lease.current(),
+            );
+          }
           if (host && e.kind === "primary" && t?.state === "refuse") {
             e.response = error(
               "This workspace is read-only. I can investigate the code and explain a change, but cannot make edits or generate a patch.",
@@ -557,6 +603,7 @@ export function investigationPlugin(
               model: fingerprint(e.model),
             });
           else if (e.agent === "coordinator") requests.set(e.request, t);
+          if (host) e.workspace?.approve(e.request);
           delete e.response;
         } catch (err) {
           if (host && t?.state !== "blocked")

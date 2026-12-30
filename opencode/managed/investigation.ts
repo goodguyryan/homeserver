@@ -19,6 +19,7 @@ import { digest, type Snapshot } from "./snapshot.js";
 import { sample, checkQuestions, type Report } from "./explorer.js";
 
 export type Plan = {
+  generation?: string;
   workspace?: string;
   tree?: Snapshot;
   issued?: number;
@@ -38,6 +39,7 @@ export function schema(db: Store) {
     .exec(`CREATE TABLE IF NOT EXISTS native_sample(id TEXT PRIMARY KEY,port INTEGER,secret TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS native_plan(task TEXT PRIMARY KEY,project TEXT REFERENCES native_sample(id),primary_model TEXT,plan TEXT,signature TEXT,UNIQUE(project,primary_model),UNIQUE(project,plan));
  CREATE TABLE IF NOT EXISTS native_workspace(id TEXT PRIMARY KEY,secret TEXT,providers TEXT,enabled INTEGER);
+ CREATE TABLE IF NOT EXISTS native_proof(nonce TEXT PRIMARY KEY,signature TEXT,operation TEXT,expires INTEGER,answer TEXT);
  CREATE TABLE IF NOT EXISTS native_turn(task TEXT PRIMARY KEY,project TEXT,primary_model TEXT,plan TEXT,signature TEXT,session TEXT,message TEXT,UNIQUE(session,message));
  CREATE VIEW IF NOT EXISTS native_runs AS SELECT * FROM native_plan UNION ALL SELECT task,project,primary_model,plan,signature FROM native_turn;`);
 }
@@ -95,6 +97,8 @@ function verify(db: Store, p: Plan, signature: string, admit = false) {
     assert(
       p.issued && Math.abs(Date.now() - p.issued) < (admit ? 60000 : 270000),
     );
+    if (p.generation !== undefined)
+      assert(/^[a-f0-9-]{36}\/[a-f0-9-]{36}$/.test(p.generation));
     assert(
       /^[a-z0-9_-]+\/[\w.-]+$/i.test(p.primary) &&
         JSON.parse(String(row.providers)).includes(p.primary.split("/")[0]) &&
@@ -156,12 +160,56 @@ export function nativeGrant(db: Store, session: string) {
   );
   return {
     task: String(r.task),
+    signature: p.generation ? String(r.signature) : undefined,
     scope,
     grant: String(r.grant_id),
     effort: String(r.effort),
     candidate: p.base,
     input: { question, ...source },
   };
+}
+// The sender and controller share SQLite, not a process. Only the active
+// request can answer a new challenge. A saved signed plan cannot do so.
+async function challenge(
+  db: Store,
+  signature: string,
+  operation: string,
+  signal?: AbortSignal,
+) {
+  const nonce = randomUUID(),
+    expires = Date.now() + 8000;
+  db.run(
+    "INSERT INTO native_proof VALUES(?,?,?,?,NULL)",
+    nonce,
+    signature,
+    operation,
+    expires,
+  );
+  try {
+    while (Date.now() < expires) {
+      signal?.throwIfAborted();
+      const row = db.one(
+        "SELECT answer FROM native_proof WHERE nonce=?",
+        nonce,
+      );
+      assert(row, "Lost workspace challenge");
+      if (row.answer) return;
+      await wait(30, undefined, { signal });
+    }
+    throw Error("Stale workspace grant");
+  } finally {
+    db.run("DELETE FROM native_proof WHERE nonce=?", nonce);
+  }
+}
+
+export async function confirmNative(
+  db: Store,
+  session: string,
+  operation: string,
+) {
+  const { signature } = nativeGrant(db, session);
+  if (signature) await challenge(db, signature, operation);
+  return nativeGrant(db, session);
 }
 // Send exactly the pod's requested model step, once, through the existing sender.
 export async function nativeSend(
@@ -172,7 +220,7 @@ export async function nativeSend(
   id: string,
 ) {
   const db = spend.db,
-    g = nativeGrant(db, session);
+    g = await confirmNative(db, session, "send/" + id);
   const row = db.one(
     `SELECT d.receipt FROM deliveries d JOIN leases l ON l.session=d.session JOIN provider_queue q ON q.id=d.dispatch
  WHERE d.dispatch=? AND d.session=? AND l.phase='owned' AND l.task=? AND q.op='search' AND q.state='sending' AND d.sequence IN (1,2)`,
@@ -192,7 +240,7 @@ export async function nativeSend(
   );
   const { ask } = JSON.parse(receipt.text);
   assert(JSON.parse(ask).question === g.input.question);
-  return flash.turn(
+  const result = await flash.turn(
     {
       id,
       session,
@@ -205,6 +253,8 @@ export async function nativeSend(
     },
     ask,
   );
+  await confirmNative(db, session, "receive/" + id);
+  return result;
 }
 export async function investigate(
   f: Fleet,
@@ -405,8 +455,10 @@ export async function investigate(
     if (!wasEnabled) f.pause();
   }
 }
-export function nativeServer(f: Fleet, spend: Spend) {
+export function nativeServer(f: Fleet, spend: Spend, stockFixture = false) {
   schema(f.db);
+  f.db.run("DELETE FROM native_proof");
+  const live = new Map<string, string>();
   for (const r of f.db.all(
     "SELECT task FROM native_runs JOIN tasks USING(task) WHERE state='open'",
   )) {
@@ -416,20 +468,68 @@ export function nativeServer(f: Fleet, spend: Spend) {
   return createServer(async (req, res) => {
     const stop = new AbortController();
     res.once("close", () => stop.abort());
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(205000)]);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let owner: string | undefined;
     try {
       assert(
         req.method === "POST" &&
-          req.url === "/investigate" &&
           req.headers["content-type"] === "application/json",
       );
+      if (req.url === "/confirm") {
+        const { nonce, answer } = await body(req, 512);
+        const row = f.db.one(
+          "SELECT * FROM native_proof WHERE nonce=? AND answer IS NULL AND expires>?",
+          nonce,
+          Date.now(),
+        );
+        assert(row && live.has(String(row.signature)));
+        const key = live.get(String(row.signature));
+        assert(
+          key &&
+            answer ===
+              mac(
+                String(key),
+                JSON.stringify([row.signature, nonce, row.operation]),
+              ),
+        );
+        f.db.run(
+          "UPDATE native_proof SET answer=? WHERE nonce=?",
+          answer,
+          nonce,
+        );
+        res.writeHead(204).end();
+        return;
+      }
+      assert(req.url === "/investigate");
       const { plan, signature } = await body(req, 320 * 1024);
-      const result = await investigate(
-        f,
-        spend,
-        plan,
-        signature,
-        AbortSignal.any([stop.signal, AbortSignal.timeout(205000)]),
-      );
+      if (
+        plan.workspace &&
+        !(stockFixture && req.socket.localAddress === "127.0.0.1")
+      ) {
+        const { secret } = verify(f.db, plan, signature, true);
+        assert(plan.generation && !live.has(signature));
+        owner = signature;
+        live.set(signature, secret);
+        res.writeHead(200, { "content-type": "application/x-ndjson" });
+        const sent = new Set<string>();
+        timer = setInterval(() => {
+          for (const row of f.db.all(
+            "SELECT nonce,operation FROM native_proof WHERE signature=? AND answer IS NULL",
+            signature,
+          )) {
+            if (sent.has(String(row.nonce))) continue;
+            sent.add(String(row.nonce));
+            res.write(JSON.stringify(row) + "\n");
+          }
+        }, 40);
+        await challenge(f.db, signature, plan.workspace + "/admit", signal);
+      }
+      const result = await investigate(f, spend, plan, signature, signal);
+      if (owner) {
+        res.end(JSON.stringify(result) + "\n");
+        return;
+      }
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify(result));
@@ -445,7 +545,14 @@ export function nativeServer(f: Fleet, spend: Spend) {
                 )
               ? "busy"
               : "rejected";
-      res.writeHead(409).end(reason);
+      if (res.headersSent) res.end(JSON.stringify({ error: reason }) + "\n");
+      else res.writeHead(409).end(reason);
+    } finally {
+      clearInterval(timer);
+      if (owner) {
+        live.delete(owner);
+        f.db.run("DELETE FROM native_proof WHERE signature=?", owner);
+      }
     }
   });
 }

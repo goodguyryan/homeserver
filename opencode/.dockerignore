@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!guard
+!guard/build.mjs
+!guard/native.patch
+!guard/required.ts

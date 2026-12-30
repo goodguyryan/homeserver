@@ -21,7 +21,7 @@ import {
 import { draft, scope } from "./profiles.js";
 import { digest } from "./candidate.js";
 import { generation as searchGeneration } from "./explorer.js";
-import { nativeGrant } from "./investigation.js";
+import { nativeGrant, confirmNative } from "./investigation.js";
 export class Fleet {
   readonly ledger: Ledger;
   readonly db;
@@ -476,6 +476,18 @@ export class Fleet {
         }
       }
       for (const l of this.leases("phase='reserved'")) {
+        const worker = this.db.one(
+          "SELECT scope FROM workers WHERE id=?",
+          l.session,
+        );
+        if (String(worker?.scope).startsWith("native:")) {
+          try {
+            await confirmNative(this.db, l.session, "pod/" + l.session);
+          } catch {
+            this.stop(l.task, "stale workspace grant");
+            continue;
+          }
+        }
         if (
           !this.enabled ||
           !this.db.run(

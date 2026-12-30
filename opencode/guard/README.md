@@ -1,0 +1,31 @@
+# Phase 4C.0 · Required workspace plugin
+
+Development stays disabled. This review builds the two images and changes no watched manifests. The existing supervised 4B system remains the rollback point.
+
+## Why a server change
+
+On upstream [v2.6.1](https://github.com/anomalyco/opencode/tree/a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222/packages/core/src), plugin.use controls loading. The plugin supervisor may retain an old definition on import failure. The registry may restore a fallback on setup failure. Its activation latch waits for settlement including failure. SessionModelRequest normally omits its HTTP interceptor when hooks are absent. In the unchanged absence control a disposable unprotected Git root returned UNVERIFIED with finish=stop. No write was demonstrated.
+
+The operator reserves $HOME/investigations and descendants in the server build. Only direct, canonical local projects are eligible. A location's hook registry receives an in-memory generation after successful setup of workspace.native from the designated loader. Activation holds, failures, replacement and location shutdown revoke it. Filesystem identity can invalidate it. The profile and loader must both exist. A new process starts empty. Each HTTP request also needs approval of the exact request object. Protected sessions use HTTP only and disable provider retries. The guard checks the stream and tool dispatch. The trusted computing base includes the operator, server account, plugin code, configuration and cluster. This does not sandbox hostile plugins or authorize arbitrary projects.
+
+The controller streams one-use challenges to the initiating tool. It requires fresh proof over the signed plan for admission, pod creation, Flash send and return. The sender shares the existing SQLite store. The live tool checks its generation, session, message, model, effort and HEAD before each confirmation. Disconnect cancels the task. An already transmitted request may cost money. Reconcile without resending. Stock 4B tests explicitly opt into a loopback-only fixture. The deployed controller requires the guarded protocol for workspace plans.
+
+## Isolated verification
+
+1. In a disposable clean clone of anomalyco/opencode at a16cfc2336b4e7a1f9ce2f0f9b218eb35c22a222, use Bun 1.4.4. Run `bun install --frozen-lockfile --ignore-scripts --filter @opencode/cli`. From that clone run `node /path/to/homeserver/opencode/guard/build.mjs /path/to/stock-2.6.1-binary`. Supply a Bun path as the last argument if needed. Use LF checkout. The script applies a scoped patch and copies the unchanged embedded Rune archive from the pinned release. See the Dockerfile for Linux.
+2. From opencode/managed run `npm ci --ignore-scripts`, `npm run regression` and `node --test ../native/*.test.mjs` with the stock binary. Then set OPENCODE_TEST_BINARY to the absolute path under packages/cli/dist/cli-*/bin and run `node --test --test-concurrency=1 ../guard/probe.mjs ../native/workspace.test.mjs`. The latter runs real OpenCode, Git and SQLite with scripted inference and simulated pods, including the original outside control.
+3. To drive native Chrome set GUARD_BROWSER to the absolute path of playwright-core 1.60.0 index.mjs and repeat the probe. Use an isolated Chrome profile and the disposable loopback server. Open the existing Guard check session with Coordinator and Astra Medium, send Hello and check for the missing-plugin error. Restore the loader, reload the location and send Hello again. Expect a loopback reply. Remove the loader during a held response and repeat with failed setup and restart. Screenshots stay under opencode/.private. The probe checks the new message IDs and provider and controller counters. Never remove the working hosted loader.
+
+## Deployment gate and rollback
+
+After CI, prepare a separate reviewed GitOps pin for the verified server manifest and matching managed controller, sender and worker manifest. Disable development, pause admission and reconcile outstanding liabilities, sends, tasks, leases and actual worker inventory first. Keep the previous image identities and PVC release. Verify Argo revision and all imageIDs including opencode-0. Compare the configured worker pin. Refresh the workspace separately using the reviewed operator script on a drained system. Verify the release directory contents, loader and profile, force a location reload and check fresh setup. A setup log alone cannot pass this gate.
+
+Before enabling anything, run the scripted negatives on the deployed binary with a separate temporary HOME, Git root, database, loopback routes and test session. Repeat the browser and API checks including reload, stale worker, restart and verified Sol investigation. Also check ordinary chat and the installed workspace independently. Require zero provider and controller calls on blocked prompts, zero extra leases and an unchanged checkout. Record deployment and PVC identities privately. No hosted 4C development until the full proof passes.
+
+For rollback disable development and drain first. Keep workspace access closed through any version mismatch.
+
+- **Server** — revert only the server image through reviewed GitOps to the recorded 4B digest. Verify version and ordinary projects. Stock 2.6.1 allows unverified text.
+- **Workspace** — restore workspace.js.previous and opencode.json.previous from the just-installed release under ~/.native-investigations into ~/investigations/.opencode/plugins/workspace.js and ~/investigations/.opencode/opencode.json. Reload and check fresh setup. Preserve keys, audit, session history and PVCs.
+- **Controller** — revert controller, sender and worker pins together through reviewed GitOps. Keep SQLite accounting and reconcile outstanding sends. The extra challenge table is additive. Verify quota, policy and supervised read-only behavior before resuming.
+
+For each upstream bump inspect the loader, supervisor, location lifecycle, transport, retry, stream, tool and archive code again. Rebase the small patch on an exact source revision and replace the pinned stock image and test dependencies together. Rebuild and repeat the negative and recovery matrix before rollout. Retire the patch when native required-plugin policy passes the same tests.

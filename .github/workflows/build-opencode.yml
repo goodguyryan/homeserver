@@ -2,6 +2,9 @@ name: Build OpenCode
 
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/opencode-4c-guard]
+    paths: [opencode/guard/**, opencode/Dockerfile, opencode/.dockerignore, .github/workflows/build-opencode.yml]
 
 jobs:
   build-push:
@@ -18,6 +21,8 @@ jobs:
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/homeserver-opencode:sha-${GITHUB_SHA:0:12}"
           docker build --platform linux/amd64 \
+            --provenance=false \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --tag "$image" ./opencode
           echo "IMAGE=$image" >> "$GITHUB_ENV"
@@ -41,6 +46,19 @@ jobs:
             test "$(curl -sS --max-time 5 -o /dev/null -w "%{http_code}" "$url")" = 401
           '
 
+      - name: Exercise the compiled server with offline inference and the Fleet ledger
+        run: |
+          cd opencode/managed
+          npm ci --ignore-scripts --omit=optional --no-audit --no-fund
+          npm run build
+          docker run --rm --network none --cap-drop ALL --entrypoint node \
+            -e OPENCODE_TEST_BINARY=/usr/local/bin/opencode \
+            -v "$GITHUB_WORKSPACE/opencode/managed:/test/opencode/managed:ro" \
+            -v "$GITHUB_WORKSPACE/opencode/native:/test/opencode/native:ro" \
+            -v "$GITHUB_WORKSPACE/opencode/guard:/test/opencode/guard:ro" \
+            -v "$GITHUB_WORKSPACE/k8s/apps/opencode.yml:/test/k8s/apps/opencode.yml:ro" \
+            -w /test/opencode/managed "$IMAGE" --test --test-concurrency=1 ../guard/probe.mjs ../native/workspace.test.mjs
+
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
@@ -52,4 +70,5 @@ jobs:
         run: |
           # Publish only the tested platform manifest, without the multi-manifest index.
           docker push --platform linux/amd64 "$IMAGE"
+          docker buildx imagetools inspect "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "Published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
