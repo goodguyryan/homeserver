@@ -14,21 +14,76 @@ const [
   packages = join(dirname(process.execPath), "node_modules/npm/node_modules"),
 ] = process.argv.slice(2);
 assert(
-  ["install", "refresh", "demo", "watch", "revise", "status"].includes(mode) &&
-    /^[a-f0-9]{40}$/.test(rev),
+  [
+    "install",
+    "refresh",
+    "demo",
+    "watch",
+    "revise",
+    "status",
+    "guard",
+    "drain",
+  ].includes(mode) && /^[a-f0-9]{40}$/.test(rev),
 );
 const read = (name) =>
   readFileSync(new URL(name, import.meta.url), "utf8").replaceAll("\r", "");
 const encode = (s) => Buffer.from(s).toString("base64");
 // Reuse the cluster identity, Argo, image, route, quota and policy preflight.
-const preflight = execFileSync(
+let preflight = execFileSync(
   process.execPath,
   [fileURLToPath(new URL("./hosted.mjs", import.meta.url)), "preview", rev],
   { encoding: "utf8" },
 )
   .split("report() {")[0]
-  .replace("Phase 4A", "Phase 4B");
+  .replace("Phase 4A", "Phase 4C");
+const manifest = (name) =>
+  mode === "drain"
+    ? execFileSync("git", ["show", rev + ":k8s/apps/" + name], {
+        encoding: "utf8",
+      })
+    : read("../../k8s/apps/" + name);
+if (mode === "drain") {
+  const managed = manifest("opencode-managed.yml").match(
+    /ghcr\.io\/goodguyryan\/homeserver-opencode@sha256:[a-f0-9]{64}/g,
+  );
+  assert(managed?.length === 5 && new Set(managed).size === 1);
+  preflight = preflight.replaceAll(
+    /ghcr\.io\/goodguyryan\/homeserver-opencode@sha256:[a-f0-9]{64}/g,
+    managed[0],
+  );
+}
+const rollout = ["guard", "drain", "refresh"].includes(mode);
+if (rollout || mode === "status") {
+  assert(preflight.includes('s["policy"] in ("paused","owner")'));
+  preflight = preflight.replace(
+    's["policy"] in ("paused","owner")',
+    mode === "status"
+      ? 's["policy"] in ("paused","owner","suspended","disabled")'
+      : mode === "drain"
+        ? 's["policy"] in ("paused","suspended")'
+        : 's["policy"] == "suspended"',
+  );
+}
 console.log(preflight);
+const server = manifest("opencode.yml").match(
+  /image: (ghcr\.io\/goodguyryan\/homeserver-opencode):sha-[a-f0-9]{12}@(sha256:[a-f0-9]{64})/,
+);
+assert(server);
+console.log(`test "$(k get pod opencode-0 -o jsonpath='{.status.containerStatuses[?(@.name=="opencode")].imageID}')" = "${server[1]}@${server[2]}"
+echo "SERVER ${server[2]}"`);
+if (rollout) {
+  console.log(`workers=$(w get pods -o name)
+test -z "$workers"
+test "$(w get quota worker-pool -o jsonpath='{.status.hard.requests\\.memory} {.status.hard.limits\\.memory} {.status.used.requests\\.memory} {.status.used.limits\\.memory}')" = '20G 20G 0 0'
+for claim in opencode-data scripted-state managed-account; do
+  test "$(k get pvc "$claim" -o jsonpath='{.status.phase}')" = Bound
+  k get pvc "$claim" -o custom-columns='PVC:.metadata.name,UID:.metadata.uid,PHASE:.status.phase'
+done
+k exec -i deploy/scripted-controller -- node --input-type=module - <<'NODE'
+${read("drain.mjs")}
+check(${mode === "drain"});
+NODE`);
+}
 console.log(`state=/home/opencode/.native-investigations
 report() {
  k exec -i deploy/scripted-controller -- node --input-type=module - <<'NODE'
@@ -45,7 +100,7 @@ NODE
  w get pods -o custom-columns='POD:.metadata.name,UID:.metadata.uid'
  w get quota worker-pool
 }`);
-if (["demo", "install", "refresh"].includes(mode)) {
+if (["demo", "install", "refresh", "guard"].includes(mode)) {
   const projects = {};
   if (mode === "demo") {
     for (const [name, paths] of Object.entries({
@@ -79,17 +134,39 @@ if (["demo", "install", "refresh"].includes(mode)) {
     ),
     "snapshot.mjs": read("../managed/dist/snapshot.js"),
   };
-  const python = read(mode === "refresh" ? "refresh.py" : "install.py").replace(
+  const python = read(
+    mode === "guard"
+      ? "guard.py"
+      : mode === "refresh"
+        ? "refresh.py"
+        : "install.py",
+  ).replace(
     "BUNDLE",
     encode(JSON.stringify({ modules, projects, profile: workspaceProfile() })),
   );
-  console.log(`test "$(w get quota worker-pool -o jsonpath='{.status.hard.requests\\.memory} {.status.hard.limits\\.memory} {.status.used.requests\\.memory} {.status.used.limits\\.memory}')" = '20G 20G 0 0'
+  if (!rollout)
+    console.log(`test "$(w get quota worker-pool -o jsonpath='{.status.hard.requests\\.memory} {.status.hard.limits\\.memory} {.status.used.requests\\.memory} {.status.used.limits\\.memory}')" = '20G 20G 0 0'
 k exec deploy/scripted-controller -- node --input-type=module -e '
  import {Store} from "./dist/control.js";
  const db=new Store("/state/tasks.db");
  if(!db.one("SELECT 1 FROM switch WHERE enabled=1") || db.one("SELECT 1 FROM leases WHERE released IS NULL") || db.one("SELECT 1 FROM development WHERE state IN (\\x27running\\x27,\\x27queued\\x27)") || db.one("SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state=\\x27open\\x27") || db.one("SELECT 1 FROM provider_queue WHERE state IN (\\x27queued\\x27,\\x27sending\\x27)"))process.exit(1);
 '`);
-  if (mode === "refresh")
+  if (mode === "guard") {
+    const scripts = {
+      "opencode/guard/probe.mjs": read("../guard/probe.mjs"),
+      "opencode/native/workspace.test.mjs": read("workspace.test.mjs"),
+      "opencode/native/profile.mjs": read("profile.mjs"),
+      "k8s/apps/opencode.yml":
+        "opencode.json: |" +
+        read("../../k8s/apps/opencode.yml")
+          .split("opencode.json: |")[1]
+          .split("---")[0],
+    };
+    const check = python.replace("SCRIPTS", encode(JSON.stringify(scripts)));
+    console.log(
+      `k exec deploy/scripted-controller -- tar -C /app -cf - dist node_modules package.json | k exec -i opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(check))}")))' `,
+    );
+  } else if (mode === "refresh")
     console.log(
       `k exec opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(python))}")))'`,
     );
@@ -121,12 +198,7 @@ git("commit","-qm","Adjust minimum delay","--","lib/retry.js")
 print("REVISION",git("rev-parse","HEAD"),new)
 PY`);
 }
-if (
-  mode === "refresh" ||
-  mode === "watch" ||
-  mode === "demo" ||
-  mode === "revise"
-) {
+if (mode === "watch" || mode === "demo" || mode === "revise") {
   console.log(`last=0
 for i in {1..120}; do
   events=$(k exec opencode-0 -- cat "$state/audit")
@@ -139,4 +211,4 @@ for i in {1..120}; do
   sleep 10
 done`);
 }
-if (mode !== "install") console.log("report");
+if (!rollout && mode !== "install") console.log("report");

@@ -130,7 +130,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: opencode
-          image: ghcr.io/goodguyryan/homeserver-opencode:sha-a7dcf5911f05@sha256:7ef85eac3c6aa4db3c32df80eee8b73d83f7ef0e7c6d0d9b6aafde6c3f8293b3
+          image: ghcr.io/goodguyryan/homeserver-opencode:sha-3e08d056e478@sha256:7caab4851e3223f7cb7761818f5c6d0599a8ac568b617a564a4f6d7e610a55a1
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
