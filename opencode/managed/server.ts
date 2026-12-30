@@ -313,12 +313,13 @@ export async function startServer(
   });
   const password = randomUUID();
   const binary = resolve(
-    "node_modules/@opencode/cli-" +
-      (process.platform === "win32" ? "windows" : process.platform) +
-      "-" +
-      process.arch +
-      "/bin/opencode" +
-      (process.platform === "win32" ? ".exe" : ""),
+    process.env.OPENCODE_TEST_BINARY ||
+      "node_modules/@opencode/cli-" +
+        (process.platform === "win32" ? "windows" : process.platform) +
+        "-" +
+        process.arch +
+        "/bin/opencode" +
+        (process.platform === "win32" ? ".exe" : ""),
   );
   const proc = spawn(
     binary,

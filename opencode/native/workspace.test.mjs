@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID, randomInt } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  unlinkSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
@@ -135,7 +141,7 @@ test("mixed requests require fresh evidence and a follow-up needs a scoped brief
 
 test("native app and real Fleet ledger on an untouched Git checkout", async (t) => {
   const state = home(),
-    root = join(state, "trusted"),
+    root = join(state, "investigations"),
     config = join(root, ".opencode"),
     directory = join(root, "Tickets"),
     location = { directory };
@@ -244,7 +250,11 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
       },
     },
   );
-  const server = nativeServer(fleet, spend).listen(0, "127.0.0.1");
+  const server = nativeServer(
+    fleet,
+    spend,
+    !process.env.OPENCODE_TEST_BINARY,
+  ).listen(0, "127.0.0.1");
   await once(server, "listening");
   let running = true;
   const ticks = (async () => {
@@ -507,6 +517,54 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     0,
   );
   assert.equal(events().filter((e) => e.action === "released").length, 4);
+  if (process.env.OPENCODE_TEST_BINARY) {
+    const before = flash;
+    const prior = events().findLast((e) => e.action === "launch").plan
+      .generation;
+    assert(prior);
+    const started = Promise.withResolvers(),
+      release = Promise.withResolvers();
+    hold = { started: started.resolve, release: release.promise };
+    const file = join(config, "plugins", "workspace.js");
+    const source = readFileSync(file);
+    const pending = prompt("Check how the price is computed.", "error");
+    try {
+      await Promise.race([
+        started.promise,
+        pending.then(() => assert.fail("no held worker")),
+      ]);
+      unlinkSync(file);
+    } finally {
+      hold = undefined;
+      release.resolve();
+    }
+    await pending;
+    for (let i = 0; i < 250 && pendingLease(); i++) await wait(40);
+    assert.equal(flash, before + 1);
+    assert.equal(pods.size, 0);
+    assert(!pendingLease());
+    assert.equal(events().filter((e) => e.action === "released").length, 4);
+    writeFileSync(file, source);
+    const { baseUrl, headers } = site.connection;
+    assert(
+      (
+        await fetch(baseUrl + "/api/location/reload", {
+          method: "POST",
+          headers,
+        })
+      ).ok,
+    );
+    assert.match(
+      await prompt("Investigate the ticket fee again."),
+      new RegExp("Checked " + value),
+    );
+    const current = events().findLast((e) => e.action === "launch").plan
+      .generation;
+    assert(current && prior !== current);
+    assert.equal(flash, before + 5);
+    assert.equal(pods.size, 0);
+  }
+  const releases = events().filter((e) => e.action === "released").length;
   // Same profile, absent workspace plugin. Use the native client and scripted
   // provider to demonstrate the gap without making a paid request.
   const bare = join(state, "unloaded"),
@@ -537,5 +595,8 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
   );
   assert.equal(unguarded.finish, "stop");
   assert.match(JSON.stringify(unguarded.content), /UNVERIFIED/);
-  assert.equal(events().filter((e) => e.action === "released").length, 4);
+  assert.equal(
+    events().filter((e) => e.action === "released").length,
+    releases,
+  );
 });

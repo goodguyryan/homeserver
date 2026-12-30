@@ -1,0 +1,198 @@
+diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
+index c2909eb8..608ccedb 100755
+--- a/packages/cli/script/build.ts
++++ b/packages/cli/script/build.ts
+@@ -77,7 +77,7 @@ if (!targets.length) throw new Error(`Unknown build target: ${requestedTarget}`)
+ if (!skipInstall)
+   await $`bun install --os="*" --cpu="*" --libc="*" @opentui/core@${pkg.dependencies["@opentui/core"]} @opencode/pty@${pkg.dependencies["@opencode/pty"]}`
+ const appArchive = path.join(dir, ".cache", "bun-app-archive.bin")
+-await Bun.write(appArchive, await buildAppArchive(Script.channel, Script.version, { skipBuild: skipWebUi }))
++await Bun.write(appArchive, Bun.file(process.env.OPENCODE_GUARD_WEB!))
+ const appAssetsPlugin: BunPlugin = {
+   name: "opencode-app-assets",
+   setup(build) {
+diff --git a/packages/core/src/location-lifecycle.ts b/packages/core/src/location-lifecycle.ts
+index 3c7ba678..3f591d28 100644
+--- a/packages/core/src/location-lifecycle.ts
++++ b/packages/core/src/location-lifecycle.ts
+@@ -6,6 +6,7 @@ import { LocationEvent } from "@opencode/schema/location-event"
+ import { Bus } from "./bus.js"
+ import { Form } from "./form.js"
+ import { Location } from "./location.js"
++import { shutdown as revokeWorkspace } from "./plugin/required.js"
+ import { LocationServiceMap } from "./location-service-map.js"
+ import { Permission } from "./permission.js"
+ import { Project } from "./project.js"
+@@ -73,6 +74,7 @@ const layer = Layer.effect(
+     const shutdown = Effect.suspend(() => {
+       if (closed) return Deferred.await(done)
+       closed = true
++      revokeWorkspace(location)
+       return Effect.gen(function* () {
+         yield* permission.close
+         yield* forms.close
+diff --git a/packages/core/src/plugin.ts b/packages/core/src/plugin.ts
+index 57d7bc38..c1c525ab 100644
+--- a/packages/core/src/plugin.ts
++++ b/packages/core/src/plugin.ts
+@@ -8,6 +8,9 @@ import type { PersistentPty } from "./persistent-pty.js"
+ import { Cause, Context, Effect, Exit, Latch, Layer, Logger, Queue, References, Scope, Semaphore, Tracer } from "effect"
+ import { Bus } from "./bus.js"
+ import { PluginHost } from "./plugin/host.js"
++import { PluginHooks } from "./plugin/hooks.js"
++import { bind, required } from "./plugin/required.js"
++import { Location } from "./location.js"
+ import { type Failure, type Generation, Service } from "./plugin/service.js"
+ import { State } from "./state.js"
+
+@@ -17,6 +20,7 @@ const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
+     const bus = yield* Bus.Service
++    const guard = bind(yield* Location.Service, yield* PluginHooks.Service)
+     const scope = yield* Scope.make()
+     // One slot per requested definition in activation order, including ones whose setup failed, so
+     // the prefix diff below stays index-aligned and a failed revision is not retried until it changes.
+@@ -27,6 +31,7 @@ const layer = Layer.effect(
+     let closed = false
+     const holdUnsafe = () => {
+       if (closed) return Effect.void
++      guard?.revoke()
+       const token = {}
+       pending.add(token)
+       ready.closeUnsafe()
+@@ -106,6 +111,7 @@ const layer = Layer.effect(
+       failures: readonly Failure[] = [],
+     ) {
+       const definitions = plugins.map((plugin) => ({ ...plugin, id: Plugin.ID.make(plugin.id) }))
++      const before = guard?.begin()
+       const ids = new Set<Plugin.ID>()
+       for (const definition of definitions) {
+         if (ids.has(definition.id)) yield* Effect.die(new Error(`Duplicate plugin ID: ${definition.id}`))
+@@ -121,6 +127,7 @@ const layer = Layer.effect(
+               discovered = failures
+               const current = Array.from(active.values())
+               const changed = definitions.findIndex((definition, index) => {
++                if (guard && definition.id === required) return true
+                 const entry = current[index]
+                 return entry?.plugin.id !== definition.id || entry.plugin.revision !== definition.revision
+               })
+@@ -173,7 +180,7 @@ const layer = Layer.effect(
+                     active.set(definition.id, { plugin: definition, error: result.error })
+
+                     const fallback = slot?.activation
+-                    if (!fallback || fallback.failure) continue
++                    if (!fallback || fallback.failure || (guard && definition.id === required)) continue
+                     const restored = yield* load(fallback.plugin)
+                     if (restored.activation !== undefined) {
+                       active.set(definition.id, {
+@@ -192,6 +199,12 @@ const layer = Layer.effect(
+                 }),
+               )
+               yield* publish(inventory)
++              const slot = active.get(Plugin.ID.make(required))
++              if (guard && !failures.length && slot?.activation && !slot.error && slot.plugin.source?.type === "local") {
++                guard.activate(before, slot.plugin.source.path, () =>
++                  !closed && !pending.size && !slot.activation?.failure && active.get(slot.plugin.id) === slot,
++                )
++              }
+             }),
+           ),
+         (release) => release,
+@@ -258,6 +271,7 @@ const layer = Layer.effect(
+       lock.withPermit(
+         Effect.gen(function* () {
+           closed = true
++          guard?.revoke()
+           pending.clear()
+           ready.openUnsafe()
+           active.clear()
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index 41fcbb08..3cb1e5ef 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -38,6 +38,7 @@ import { Mime } from "../mime.js"
+ import { Pdf } from "../pdf.js"
+ import { Permission } from "../permission.js"
+ import { PluginHooks } from "../plugin/hooks.js"
++import { capture, denied } from "../plugin/required.js"
+ import { QuestionTool } from "../tool/plugin/question.js"
+ import { Tool } from "../tool.js"
+ import { SessionAffinity } from "./affinity.js"
+@@ -465,6 +466,7 @@ export const layer = Layer.effect(
+       S extends SessionRequest & { tools?: Definitions },
+     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
+       const session = input.session
++      const workspace = capture(hooks, session.location)
+       const model = input.model
+       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
+       const tools = input.tools ?? {
+@@ -575,15 +577,28 @@ export const layer = Layer.effect(
+       const hasHttpHooks =
+         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
+         (yield* hooks.has("session", "http.response", model.ref.providerID))
+-      const http: StreamOptions["http"] = hasHttpHooks
++      const http: StreamOptions["http"] = workspace || hasHttpHooks
+         ? (req, handler) =>
+             Effect.gen(function* () {
++              const block = () => HttpClientResponse.fromWeb(req, denied())
++              if (workspace && !workspace.current()) return block()
+               const request = yield* HttpClientRequest.toWeb(req)
+-              const before = yield* hooks.trigger("session", "http.request", { ...scope, request, response: undefined })
++              const event = { ...scope, request, response: undefined, workspace }
++              const before = yield* hooks.trigger("session", "http.request", event)
+               const reply = (sent: HttpClientRequest.HttpClientRequest, response: Response) =>
+                 hooks
+                   .trigger("session", "http.response", { ...scope, request: before.request, response })
+-                  .pipe(Effect.map((after) => HttpClientResponse.fromWeb(sent, after.response)))
++                  .pipe(Effect.map((after) => {
++                    if (workspace && !workspace.current()) return block()
++                    if (!workspace || !after.response.body) return HttpClientResponse.fromWeb(sent, after.response)
++                    const checked = after.response.body.pipeThrough(new TransformStream({
++                      transform(chunk, output) {
++                        if (!workspace.current()) throw Error("Stale workspace.native generation. Reload OpenCode.")
++                        output.enqueue(chunk)
++                      },
++                    }))
++                    return HttpClientResponse.fromWeb(sent, new Response(checked, after.response))
++                  }))
+               if (before.response) return yield* reply(HttpClientRequest.fromWeb(before.request), before.response)
+               // A hook that kept the request object cannot have replaced its body, so the original body is sent as is.
+               // Reading it back would hold a second full copy of the request, screenshots included, for the whole call.
+@@ -597,7 +612,9 @@ export const layer = Layer.effect(
+                         before.request.headers.get("content-type") ?? undefined,
+                       )
+                     : HttpClientRequest.fromWeb(before.request)
++              if (workspace && (!workspace.current() || !workspace.approved(before.request))) return block()
+               const res = yield* handler(sent)
++              if (workspace && !workspace.current()) return block()
+               const response = new Response(
+                 [204, 205, 304].includes(res.status) ? null : yield* Stream.toReadableStreamEffect(res.stream),
+                 { status: res.status, headers: res.headers },
+@@ -608,7 +625,7 @@ export const layer = Layer.effect(
+       // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
+       // which transport actually carries the request, so both hook families are always offered.
+       const interceptor: SessionModelTransport.Interceptor | undefined =
+-        input.webSocket === "session" && model.transport === "websocket"
++        !workspace && input.webSocket === "session" && model.transport === "websocket"
+           ? {
+               handshake: (connect) =>
+                 hooks
+@@ -645,11 +662,15 @@ export const layer = Layer.effect(
+         },
+         context: transport.context(interceptor),
+         retry: (event: Parameters<Prepared["retry"]>[0]) =>
+-          hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
++          workspace
++            ? Effect.sync(() => { event.decision = { retry: false } })
++            : hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
+         // Permission and question tools raise interaction errors as defects. Promise plugins
+         // can also rethrow them wrapped in a Tool.Error.
+         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
+-          tools.execute({ ...call, definitions: hooked }).pipe(
++          workspace && !workspace.current()
++            ? Effect.fail(new Tool.Error({ message: "Stale workspace.native grant. Reload OpenCode." }))
++            : tools.execute({ ...call, definitions: hooked }).pipe(
+             Effect.catchCauseFilter(
+               (cause) => {
+                 const interaction = cause.reasons
