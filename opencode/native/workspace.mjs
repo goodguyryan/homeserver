@@ -13,8 +13,49 @@ import { investigationPlugin } from "./plugin.mjs";
 
 // This is intent judgment. A model cannot turn a chat classification into
 // a tool grant. Mixed or unrecognized repository requests require planning.
-export function intent(text, evidence) {
+export function intent(text, evidence, development = false) {
   const s = text.trim().toLowerCase();
+  // Only the disposable loopback rehearsal enables this path. It may
+  // authorize exploration, never a developer, project command or Git ref.
+  if (development) {
+    if (
+      /\b(?:yourself|skip the workers|without (?:delegation|workers)|push|publish|merge|deploy|install|commit|run a command)\b/.test(
+        s,
+      ) &&
+      !/^(?:why|how|what|where)\b/.test(s)
+    )
+      return "refuse";
+    if (
+      /^(?:how (?:can|would|should|could)|what (?:would|should)|explain|discuss|describe|why|do not|don't|without changing)\b/.test(
+        s,
+      )
+    )
+      return intent(text, evidence) === "refuse"
+        ? "plan"
+        : intent(text, evidence);
+    const request = s.replace(/^(?:(?:can|could|would) you )?(?:please )?/, "");
+    if (
+      /^(?:fix|change|add|remove|implement|refactor|update|revise|edit|patch|correct)\b/.test(
+        request,
+      )
+    ) {
+      const subject = request
+        .replace(/^\w+\s*/, "")
+        .replace(/[.!?]+$/, "")
+        .trim();
+      if (
+        !subject ||
+        /^(?:(?:it|this|that|things)(?: up)?|the (?:problem|bug|issue))$/.test(
+          subject,
+        ) ||
+        /\b(?:maybe|perhaps|if possible|or should|instead of|do not|don't)\b/.test(
+          request,
+        )
+      )
+        return "clarify";
+      return "develop";
+    }
+  }
   const asksHow =
     /^(?:where|why|how (?:does|did|is)|what (?:does|did|is))\b/.test(s);
   if (
@@ -150,7 +191,8 @@ export function workspacePlugin(config, fixture) {
         createHmac("sha256", secret).update(payload).digest("hex");
       const host = {
         workspace,
-        intent,
+        intent: (text, evidence) =>
+          intent(text, evidence, fixture?.development === true),
         indexReports,
         checkBrief,
         open: () => snapshot(root, directory),

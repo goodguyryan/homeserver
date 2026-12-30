@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Control, uid } from "./control.js";
+import { Control, type TaskState, uid } from "./control.js";
 import { snapshot, type Inspect } from "./project.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -39,7 +39,7 @@ export function validate(
   );
   return r;
 }
-export function begin(c: Control, key: string, slot: string) {
+export function begin(c: TaskState, key: string, slot: string) {
   const db = c.store,
     w = c.worker(slot);
   return db.tx(() => {
@@ -81,7 +81,7 @@ export function begin(c: Control, key: string, slot: string) {
     return id;
   });
 }
-export function integrate(c: Control, digest: string) {
+export function integrate(c: TaskState, digest: string) {
   c.store.tx(() => {
     c.open();
     if (c.current().digest !== digest) {
@@ -91,7 +91,7 @@ export function integrate(c: Control, digest: string) {
   });
 }
 export function record(
-  c: Control,
+  c: TaskState,
   role: "tester" | "reviewer",
   r: Result,
   refs: string[],
@@ -126,7 +126,7 @@ export function record(
     );
   });
 }
-export function gates(c: Control, digest: string, attempt: string) {
+export function gates(c: TaskState, digest: string, attempt: string) {
   c.open();
   assert.equal(c.current().digest, digest, "stale candidate");
   const rows = c.store.all(

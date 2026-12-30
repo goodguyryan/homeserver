@@ -138,6 +138,18 @@ test("mixed requests require fresh evidence and a follow-up needs a scoped brief
   assert.equal(intent("How does it handle repeated failures?", prior), "plan");
   assert.equal(intent("Explain that and check another file", prior), "plan");
 });
+test("only explicit change requests qualify for the loopback rehearsal", () => {
+  assert.equal(intent("Please implement runtime import counting"), "refuse");
+  const classify = (text) =>
+    intent(text, { brief: "Import counts exclude types." }, true);
+  assert.equal(classify("Please implement runtime import counting"), "develop");
+  assert.equal(classify("Could you fix the import count?"), "develop");
+  assert.equal(classify("Fix it."), "clarify");
+  assert.equal(classify("How would you change this file?"), "plan");
+  assert.equal(classify("Explain that in plain English"), "followup");
+  assert.equal(classify("Edit the file yourself"), "refuse");
+  assert.equal(classify("Fix the count and push it"), "refuse");
+});
 
 test("native app and real Fleet ledger on an untouched Git checkout", async (t) => {
   const state = home(),
@@ -272,7 +284,8 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     if (process.env.DEBUG_WORKSPACE && existsSync(log))
       console.log(readFileSync(log, "utf8").slice(-3400));
   });
-  let delayed;
+  let delayed,
+    third = false;
   const site = await startServer(state, async (b) => {
     const raw = JSON.stringify(b);
     if (raw.includes("absence control")) return "UNVERIFIED";
@@ -301,6 +314,7 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
           questions: [
             "How is the ticket fee computed?",
             "Which value is used by default?",
+            ...(third ? ["Which edge cases should tests cover?"] : []),
           ],
         },
       };
@@ -309,7 +323,7 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
       assert.equal(b.model, model("sol").id);
       return JSON.stringify({
         brief: "rate " + value,
-        citations: ["R1.1", "R2.1"],
+        citations: ["R1.1", "R2.1", ...(third ? ["R3.1"] : [])],
         disagreements: "none",
       });
     }
@@ -325,6 +339,7 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     JSON.parse(readFileSync(join(state, "config", "opencode", "opencode.json")))
       .providers.openai.settings.baseURL + "/responses";
   const fixture = {
+    development: !!process.env.OPENCODE_TEST_BINARY,
     chat: true,
     url,
     controller: "http://127.0.0.1:" + server.address().port + "/investigate",
@@ -563,6 +578,29 @@ test("native app and real Fleet ledger on an untouched Git checkout", async (t) 
     assert(current && prior !== current);
     assert.equal(flash, before + 5);
     assert.equal(pods.size, 0);
+    const priorCount = site.requests.length;
+    assert.match(await prompt("Fix it.", "error"), /Which behavior/);
+    assert.equal(site.requests.length, priorCount);
+    await api.session.switchModel({ ...q, model: model("sol") });
+    third = true;
+    const beforeWorkers = workers.size;
+    await prompt("Please fix the ticket fee calculation for zero tickets.");
+    const exploration = events().findLast((x) => x.action === "route");
+    assert(exploration.change);
+    assert.equal(
+      events().findLast((x) => x.action === "launch").plan.primary,
+      "openai/gpt-6.2-sol",
+    );
+    assert.notEqual(
+      events().findLast((x) => x.action === "brief").sol,
+      session.id,
+    );
+    assert.equal(workers.size, beforeWorkers + 3);
+    assert.equal(flash, before + 11);
+    assert.equal(pods.size, 0);
+    assert(!pendingLease());
+    assert.equal(git("status", "--porcelain"), "");
+    third = false;
   }
   const releases = events().filter((e) => e.action === "released").length;
   // Same profile, absent workspace plugin. Use the native client and scripted

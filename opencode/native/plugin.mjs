@@ -427,6 +427,21 @@ export function investigationPlugin(
             t.saved = host.load(e.sessionID, t.tree);
             t.state = host.intent(s, t.saved?.result);
             t.failure = undefined;
+            if (t.state === "clarify") {
+              t.state = "blocked";
+              t.failure =
+                "Which behavior should change, and what result do you expect? No work has started.";
+            }
+            if (t.state === "develop") {
+              assert(
+                fixture?.development === true &&
+                  /^http:\/\/127\.0\.0\.1:\d+\/investigate$/.test(
+                    fixture.controller,
+                  ),
+              );
+              t.change = true;
+              t.state = "plan";
+            }
             if (t.state === "plan" || !t.saved)
               host.save(e.sessionID, t.tree, {
                 first: t.message,
@@ -437,6 +452,7 @@ export function investigationPlugin(
               id: e.sessionID,
               revision: t.tree.revision,
               state: t.state,
+              change: t.change,
               message: t.message,
             });
           } catch (err) {
@@ -514,6 +530,13 @@ export function investigationPlugin(
                 t.lease.current(),
             );
           }
+          if (host && t?.change && !t.lease) {
+            e.response = error(
+              "Development exploration requires the active workspace guard.",
+            );
+            return;
+          }
+          if (host && t?.state === "blocked") return;
           if (host && e.kind === "primary" && t?.state === "refuse") {
             e.response = error(
               "This workspace is read-only. I can investigate the code and explain a change, but cannot make edits or generate a patch.",

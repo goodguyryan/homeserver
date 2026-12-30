@@ -13,7 +13,7 @@ export type Snapshot = {
   dirty: boolean;
   omitted: number;
 };
-const safe = (path: string) =>
+export const safe = (path: string) =>
   path.length <= 240 &&
   !/[\\:\p{Cc}\p{Cf}]/u.test(path) &&
   path
@@ -33,7 +33,7 @@ const safe = (path: string) =>
   /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|scala|cs|cpp|cc|c|h|hpp|php|lua|sh|css|html|vue|svelte|md|txt|sql|toml|json|ya?ml)$/i.test(
     path,
   );
-const clean = (s: string) =>
+export const clean = (s: string) =>
   !/[\0\uFFFD]|-----BEGIN [^-]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[a-zA-Z0-9_-]{12,}|(?:password|passwd|secret|credential|api[_-]?key|access[_-]?key|token|authorization)["']?\s*[:=]\s*["'\x60]?\S{4,}|:\/\/[^\s/:]+:[^\s/@]+@|[a-z0-9+/_=-]{48,}/i.test(
     s,
   );
@@ -92,7 +92,11 @@ function git(directory: string, ...args: string[]) {
 export function head(directory: string) {
   return git(directory, "rev-parse", "--verify", "HEAD^{commit}").trim();
 }
-export function snapshot(root: string, directory: string) {
+export function snapshot(
+  root: string,
+  directory: string,
+  purpose: "investigate" | "develop" = "investigate",
+) {
   const dir = realpathSync.native(directory);
   assert(
     realpathSync.native(dirname(directory)) === dirname(dir) &&
@@ -123,13 +127,29 @@ export function snapshot(root: string, directory: string) {
       continue;
     }
     const [, oid, length, path] = match;
+    if (
+      purpose === "develop" &&
+      (path === "package-lock.json" ||
+        Number(length) > 288 * 1024 ||
+        Object.keys(files).length >= 512)
+    ) {
+      omitted++;
+      continue;
+    }
     assert(Number(length) <= 288 * 1024, "Oversize source");
     const code = git(dir, "cat-file", "blob", oid);
     if (!clean(code)) {
       omitted++;
       continue;
     }
-    size += Number(length);
+    if (purpose === "develop") {
+      const cost = Buffer.byteLength(JSON.stringify([path, code])) + 1;
+      if (size + cost + 2 > 288 * 1024) {
+        omitted++;
+        continue;
+      }
+      size += cost;
+    } else size += Number(length);
     assert(
       size <= 288 * 1024 && Object.keys(files).length < 512,
       "Oversize project",
