@@ -18,6 +18,16 @@ The controller streams one-use challenges to the initiating tool. It requires fr
 
 ## Deployment gate and rollback
 
+The server [published by the native workflow](https://github.com/goodguyryan/homeserver/actions/runs/52654707250) and the [managed build](https://github.com/goodguyryan/homeserver/actions/runs/52654707247) come from 3e08d05. The dedicated account's separate OpenCode sidecar retains its tested 4B pin. No controller setting enables native development.
+
+Run the following from the review checkout with opencode/managed built. Each command prints a script for review and execution through the existing private SSH route. Use the full current main revision for the first command and the full human-merged rollout revision for the next two.
+
+1. Before merge run `node opencode/native/operator.mjs drain <current-main>`. This verifies the current images, cluster, PVCs, empty pool and quota, then checks SQLite and pauses admission in one transaction. If any work is active, reconcile it first. An uncertain send stays recorded.
+2. After Argo sync run `node opencode/native/operator.mjs refresh <merged-rollout>`. It verifies the new pins and suspended admissions before upgrading the loader and profile, preserving the key and previous files and forcing a location reload. Check for fresh setup for both existing projects.
+3. Run `node opencode/native/operator.mjs guard <merged-rollout>`. It verifies the separately installed modules and exact loader, streams the verified controller's compiled files and dependencies into a temporary directory, and uses the deployed server executable with a new HOME, loopback providers, temporary SQLite and simulated workers. No account or live database is copied. Expect the negative cases, verified recovery and unprotected control to pass. This probe covers the API. The browser and live installation checks below remain separate.
+
+Leave admission suspended if any evidence is missing. Restore the prior supervised read-only service only after checking the identities, operator switches, outstanding work and behavior. Never clear an emergency stop or replay an uncertain send as part of rollout.
+
 After CI, prepare a separate reviewed GitOps pin for the verified server manifest and matching managed controller, sender and worker manifest. Disable development, pause admission and reconcile outstanding liabilities, sends, tasks, leases and actual worker inventory first. Keep the previous image identities and PVC release. Verify Argo revision and all imageIDs including opencode-0. Compare the configured worker pin. Refresh the workspace separately using the reviewed operator script on a drained system. Verify the release directory contents, loader and profile, force a location reload and check fresh setup. A setup log alone cannot pass this gate.
 
 Before enabling anything, run the scripted negatives on the deployed binary with a separate temporary HOME, Git root, database, loopback routes and test session. Repeat the browser and API checks including reload, stale worker, restart and verified Sol investigation. Also check ordinary chat and the installed workspace independently. Require zero provider and controller calls on blocked prompts, zero extra leases and an unchanged checkout. Record deployment and PVC identities privately. No hosted 4C development until the full proof passes.
