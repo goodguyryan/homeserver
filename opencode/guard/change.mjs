@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { renameSync } from "node:fs";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -105,6 +106,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   fleet.db.run("UPDATE switch SET enabled=1");
   const grant = enableWorkspace(fleet.db);
   let primary = 0,
+    revokeDuringSend = false,
     revise = false,
     actions = [],
     calls = 0;
@@ -122,6 +124,10 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
         });
         assert(!text.includes("sha512-") && !text.includes("local.txt"));
         if (b.role === "developer") {
+          if (revokeDuringSend) {
+            const loader = join(config, "plugins/workspace.js");
+            renameSync(loader, loader + ".disabled");
+          }
           assert(!text.includes("Item319"));
           if (revise) {
             const path = "src/audit/runtime.ts",
@@ -387,4 +393,43 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   assert.equal(fleet.leases("released IS NULL").length, 0);
   assert.equal(calls, 16);
   t.diagnostic("Kept " + branch + " and preserved dirty and untracked files");
+
+  // Revoke readiness while the simulated provider has the developer request.
+  // The late answer must never start verification or trigger another send.
+  revise = false;
+  revokeDuringSend = true;
+  actions = ["staff"];
+  const before = roles.length;
+  await prompt(
+    "Fix the runtime import count for type-only declarations.",
+    "error",
+  );
+  for (let i = 0; i < 250 && fleet.leases("released IS NULL").length; i++)
+    await wait(40);
+  assert.deepEqual(roles.slice(before), [
+    "flash",
+    "flash",
+    "tester",
+    "developer",
+  ]);
+  assert.equal(calls, 21);
+  assert.equal(
+    fleet.db.one(
+      "SELECT state FROM provider_queue WHERE op='change' ORDER BY rowid DESC LIMIT 1",
+    ).state,
+    "blocked",
+  );
+  assert(
+    !fleet.db.one(
+      "SELECT 1 FROM change_ticket JOIN tasks USING(task) WHERE state='open'",
+    ),
+  );
+  assert.equal(
+    fleet.db.one("SELECT state FROM inference_policy").state,
+    "paused",
+  );
+  assert.equal(pods.size, 0);
+  assert.equal(fleet.leases("released IS NULL").length, 0);
+  assert.equal(git("branch", "--list", "candidate-*"), branch);
+  assert.equal(git("status", "--porcelain"), original);
 });
