@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
-export function drained(db, pause) {
+export function drained(db, pause, onIdle) {
   db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
   try {
     const one = (query) => db.prepare(query).get();
@@ -13,6 +13,14 @@ export function drained(db, pause) {
       jobs: "jobs WHERE finished IS NULL",
       investigations: "native_runs JOIN tasks USING(task) WHERE state='open'",
       changes: "development WHERE state IN ('queued','running')",
+      ...(one(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_ticket'",
+      )
+        ? {
+            delegated:
+              "change_ticket JOIN tasks USING(task) WHERE state='open'",
+          }
+        : {}),
     })) {
       counts[key] = one("SELECT count(*) n FROM " + filter).n;
       assert.equal(counts[key], 0, "Active " + key + ". Wait and reconcile.");
@@ -38,6 +46,7 @@ export function drained(db, pause) {
     const uncertain = one(
       "SELECT count(*) n FROM liability WHERE outcome='uncertain'",
     ).n;
+    onIdle?.();
     db.exec("COMMIT");
     return { counts, previous: { enabled, policy }, uncertain };
   } catch (error) {

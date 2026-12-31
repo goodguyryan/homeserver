@@ -14,6 +14,7 @@ import { model } from "./server.js";
 import type { Runner, Worker } from "./runner.js";
 import type { Spend } from "./spend.js";
 import { nativeSend, nativeGrant } from "./investigation.js";
+import { sendChange, changeGrant } from "./changeRun.js";
 
 // Only the trusted controller and sender can open the node-local SQLite
 // database. The outbox contains references, never URLs, credentials or tools.
@@ -230,18 +231,14 @@ export class Sender {
       id = String(item.id),
       session = String(item.session);
     try {
-      if (item.op === "search") {
+      if (item.op === "search" || item.op === "change") {
         assert(this.explorer && Date.now() - Number(item.at) < 65000);
-        const answer = await nativeSend(
-          this.spend,
-          this.explorer,
-          task,
-          session,
-          id,
-        );
+        const send = item.op === "search" ? nativeSend : sendChange;
+        const lookup = item.op === "search" ? nativeGrant : changeGrant;
+        const answer = await send(this.spend, this.explorer, task, session, id);
         db.tx(() => {
           assert(
-            nativeGrant(db, session).task === task &&
+            lookup(db, session).task === task &&
               Buffer.byteLength(answer.text) <= 16384,
           );
           assert(

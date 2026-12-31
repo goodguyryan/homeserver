@@ -15,8 +15,7 @@ import { investigationPlugin } from "./plugin.mjs";
 // a tool grant. Mixed or unrecognized repository requests require planning.
 export function intent(text, evidence, development = false) {
   const s = text.trim().toLowerCase();
-  // Only the disposable loopback rehearsal enables this path. It may
-  // authorize exploration, never a developer, project command or Git ref.
+  // A classification may start exploration. It never grants a developer or a Git ref.
   if (development) {
     if (
       /\b(?:yourself|skip the workers|without (?:delegation|workers)|push|publish|merge|deploy|install|commit|run a command)\b/.test(
@@ -189,13 +188,42 @@ export function workspacePlugin(config, fixture) {
       };
       const sign = (payload) =>
         createHmac("sha256", secret).update(payload).digest("hex");
+      const development =
+        directory === join(root, "import-audit") &&
+        (fixture?.development === true ||
+          (!fixture &&
+            config.version &&
+            existsSync(join(state, "import-audit.head"))));
       const host = {
+        development,
+        async build(tree) {
+          assert(this.development);
+          const { buildTree } = await import("../managed/dist/buildTree.js");
+          return buildTree(directory, tree);
+        },
+        async keep(tree, accepted, authorize) {
+          assert(this.development);
+          const { keepLocal } = await import("../managed/dist/buildTree.js");
+          const branch = "candidate-" + accepted.digest.slice(0, 12);
+          return {
+            branch,
+            commit: keepLocal(
+              directory,
+              tree,
+              accepted.edits,
+              branch,
+              accepted.digest,
+              authorize,
+            ),
+          };
+        },
         workspace,
         intent: (text, evidence) =>
-          intent(text, evidence, fixture?.development === true),
+          intent(text, evidence, development || fixture?.development === true),
         indexReports,
         checkBrief,
-        open: () => snapshot(root, directory),
+        open: () =>
+          snapshot(root, directory, development ? "develop" : "investigate"),
         head: () => head(directory),
         digest,
         load(id, tree) {

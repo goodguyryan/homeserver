@@ -2,7 +2,7 @@ name: Build scripted OpenCode workers
 on:
   workflow_dispatch:
   push:
-    branches: [codex/opencode-phase3, codex/opencode-phase4-review, codex/opencode-phase4a-native, codex/opencode-phase4b, codex/opencode-4c-guard]
+    branches: [codex/opencode-phase3, codex/opencode-phase4-review, codex/opencode-phase4a-native, codex/opencode-phase4b, codex/opencode-4c-guard, codex/opencode-4c-workers]
     paths:
       - opencode/managed/**
       - .github/workflows/build-managed.yml
@@ -35,6 +35,11 @@ jobs:
         run: bash opencode/deploy/test-provider.sh
       - name: Exercise Git replay and project tests under the worker filter
         run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /work:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --env TMPDIR=/work --memory 2000000000 --cpus 0.5 \
+            "$IMAGE" /isolate node --test --experimental-test-isolation=none \
+            dist/changeWorker.test.js dist/nativeChange.test.js
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
             --read-only --tmpfs /work:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
             --env TMPDIR=/work --memory 2000000000 --cpus 0.5 \

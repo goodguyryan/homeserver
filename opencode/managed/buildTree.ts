@@ -11,7 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join, basename, resolve } from "node:path";
 import { clean, safe, head, digest, type Snapshot } from "./snapshot.js";
-import { hash } from "./project.js";
+import { createHash } from "node:crypto";
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 type Files = Record<string, string>;
 export type BuildTree = { base: string; files: Files; digest: string };
@@ -68,7 +69,7 @@ function eligible(path: string) {
     !path.split("/").some((p) => p.endsWith("."))
   );
 }
-function complete(base: string, files: Files): BuildTree {
+export function complete(base: string, files: Files): BuildTree {
   assert(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(base));
   const entries = Object.entries(files).sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,

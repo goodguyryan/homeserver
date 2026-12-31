@@ -7,6 +7,7 @@ import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
 import { workspace, digest, canaryFile } from "./candidate.js";
 import { Explorer, generation, checkReport, sources } from "./explorer.js";
+import { changeStep, verifyStep } from "./changeWorker.js";
 
 export type Binding = {
   version: 1;
@@ -63,6 +64,14 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
   );
   const p = JSON.parse(a.prompt.slice(3)),
     v = JSON.parse(r.text);
+  if (p.action === "change") {
+    assert(
+      a.prompt.startsWith("P2:") &&
+        a.binding.input === inputDigest(a.prompt, 0),
+    );
+    verifyStep(a.binding, p, v);
+    return;
+  }
   if (p.action === "search") {
     const b = a.binding;
     assert(b.role === "flash" && b.generation === generation(b, p.input));
@@ -198,6 +207,7 @@ export class Session {
     readonly uid: string,
     readonly generation: string,
     readonly role: string,
+    private readonly cache?: string,
   ) {}
   run(a: Assignment) {
     const { binding: b, prompt, badReviews } = a;
@@ -225,6 +235,25 @@ export class Session {
     } else assert(b.sequence === 1);
     this.active = b;
     const packet = JSON.parse(prompt.slice(3));
+    if (b.generation.startsWith("c-")) {
+      assert(
+        this.cache &&
+          packet.action === "change" &&
+          prompt.startsWith("P2:") &&
+          !badReviews,
+      );
+      const cache = this.cache;
+      return (this.result = Promise.resolve().then(() => {
+        const text = JSON.stringify(changeStep(b, packet, this.dir, cache));
+        return {
+          binding: b,
+          status: "done" as const,
+          output: hash(text),
+          text,
+        };
+      }));
+    }
+    assert(packet.action !== "change");
     if (b.generation.startsWith("n-")) {
       assert(
         packet.action === "search" &&

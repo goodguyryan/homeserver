@@ -73,7 +73,7 @@ export function review(c: NativeChange) {
   }));
   assert(checks.every((x) => x.revision === digest && x.outcome === "pass"));
   const limitations =
-    "Only committed inputs were checked. Local modifications and untracked files are excluded. Offline validation with scripted roles.";
+    "Checked committed inputs with the pinned TypeScript cache. Local modifications and untracked files were excluded. No publication or deployment.";
   const draft = [
     "# " + brief.summary,
     "Base " + c.turn.revision,

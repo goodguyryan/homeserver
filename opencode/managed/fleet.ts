@@ -22,6 +22,8 @@ import { draft, scope } from "./profiles.js";
 import { digest } from "./candidate.js";
 import { generation as searchGeneration } from "./explorer.js";
 import { nativeGrant, confirmNative } from "./investigation.js";
+import { changeGrant, confirmChange } from "./changeRun.js";
+import { changeGeneration } from "./changeWorker.js";
 export class Fleet {
   readonly ledger: Ledger;
   readonly db;
@@ -125,6 +127,10 @@ export class Fleet {
     assert(w, "task closed or grant missing");
     const role = w.role as Worker["role"];
     assert.equal(w.model, JSON.stringify(model(role, String(w.effort))));
+    if (String(w.scope).startsWith("change:")) {
+      changeGrant(this.db, session);
+      return w;
+    }
     if (String(w.scope).startsWith("native:")) {
       nativeGrant(this.db, session);
       return w;
@@ -160,6 +166,14 @@ export class Fleet {
     const prompt = String(t.prompt),
       p = JSON.parse(prompt.slice(3));
     let attempt = message;
+    if (String(w.scope).startsWith("change:")) {
+      const g = changeGrant(this.db, session);
+      assert(
+        p.action === "change" && g.task === w.task && p.tree.digest === w.base,
+      );
+      return { w, prompt, attempt: g.attempt };
+    }
+    assert(p.action !== "change");
     if (String(w.scope).startsWith("native:")) {
       const g = nativeGrant(this.db, session);
       assert(p.action === "search" && g.task === w.task);
@@ -243,6 +257,18 @@ export class Fleet {
       const prior = this.lease(session);
       let generation: string = prior?.generation ?? randomUUID();
       const p = JSON.parse(prompt.slice(3));
+      if (p.action === "change") {
+        generation = changeGeneration(
+          {
+            task: String(w.task),
+            session,
+            role: w.role as Worker["role"],
+            grant: String(w.grant_id),
+            base: String(w.base),
+          },
+          p,
+        );
+      }
       if (p.action === "search") {
         assert(String(w.scope).startsWith("native:"));
         generation = searchGeneration(
@@ -339,6 +365,7 @@ export class Fleet {
     };
     assert(Buffer.byteLength(JSON.stringify(a)) <= limit);
     if (
+      !l.generation.startsWith("c-") &&
       !l.generation.startsWith("n-") &&
       JSON.parse(prompt.slice(3)).action !== "workspace"
     )
@@ -480,9 +507,15 @@ export class Fleet {
           "SELECT scope FROM workers WHERE id=?",
           l.session,
         );
-        if (String(worker?.scope).startsWith("native:")) {
+        if (
+          String(worker?.scope).startsWith("native:") ||
+          String(worker?.scope).startsWith("change:")
+        ) {
           try {
-            await confirmNative(this.db, l.session, "pod/" + l.session);
+            const confirm = l.generation.startsWith("c-")
+              ? confirmChange
+              : confirmNative;
+            await confirm(this.db, l.session, "pod/" + l.session);
           } catch {
             this.stop(l.task, "stale workspace grant");
             continue;
@@ -556,7 +589,8 @@ export class Fleet {
         this.clock(),
         b.dispatch,
       );
-      if (l.generation.startsWith("n-")) return;
+      if (l.generation.startsWith("n-") || l.generation.startsWith("c-"))
+        return;
       if (JSON.parse(a.prompt.slice(3)).action !== "workspace")
         this.ledger.settle(b.dispatch, 1);
       if (
@@ -629,6 +663,8 @@ export class Fleet {
           return a;
         });
         let r: Receipt;
+        if (l.generation.startsWith("c-"))
+          await confirmChange(this.db, w.id, "deliver/" + id);
         try {
           r = await this.api.deliver(p, a);
         } catch (e) {
@@ -641,6 +677,8 @@ export class Fleet {
           }
           throw e;
         }
+        if (l.generation.startsWith("c-"))
+          await confirmChange(this.db, w.id, "receipt/" + id);
         this.receipt(a, r);
         continue;
       }

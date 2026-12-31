@@ -36,6 +36,11 @@ test("drain only an idle, verified pool and retain historical liabilities", (t) 
     assert.equal(state().state, "paused");
     db.exec("DELETE FROM " + table);
   }
+  db.exec(
+    "CREATE TABLE change_ticket(task); INSERT INTO change_ticket VALUES('b'); INSERT INTO tasks VALUES('b','open')",
+  );
+  assert.throws(() => drained(db, true), /Active delegated/);
+  db.exec("UPDATE tasks SET state='cancelled'");
   for (const mode of ["disabled", "owner", "ready"]) {
     db.prepare("UPDATE inference_policy SET state=?").run(mode);
     assert.throws(() => drained(db, true));

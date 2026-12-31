@@ -102,8 +102,12 @@ export function investigationPlugin(
         if (t.lease)
           assert(t.lease.current(), "Stale workspace.native generation");
       };
-      async function consolidate(id, reports, t, signal) {
-        let sessionID = host ? t.saved?.sol : solSessions.get(id);
+      async function consolidate(id, reports, t, signal, feedback = false) {
+        let sessionID = feedback
+          ? solSessions.get(id)
+          : host
+            ? t.saved?.sol
+            : solSessions.get(id);
         if (!sessionID) {
           const s = await session.create({
             location: { directory },
@@ -130,7 +134,12 @@ export function investigationPlugin(
           input = JSON.stringify({
             revision: t.tree?.revision,
             message: t.message,
-            reports: host ? host.indexReports(reports, t.tree) : reports,
+            ...(feedback ? { citationsRequired: ["R1", "R2"] } : {}),
+            reports: feedback
+              ? reports.map((r, i) => ({ id: "R" + (i + 1), ...r }))
+              : host
+                ? host.indexReports(reports, t.tree)
+                : reports,
           });
         assert(!solTurns.has(sessionID));
         solTurns.set(sessionID, input);
@@ -151,6 +160,16 @@ export function investigationPlugin(
           const result = JSON.parse(
             text(m).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""),
           );
+          if (feedback) {
+            assert(
+              typeof result.brief === "string" &&
+                result.brief.trim() &&
+                typeof result.disagreements === "string" &&
+                result.disagreements.trim(),
+            );
+            assert.deepEqual([...result.citations].sort(), ["R1", "R2"]);
+            return result;
+          }
           if (host) return host.checkBrief(reports, result);
           const { brief, citations, disagreements } = result;
           assert(
@@ -205,6 +224,23 @@ export function investigationPlugin(
           ]);
           signal.throwIfAborted();
           const [primary, variant] = t.model.split("@");
+          if (t.change && host.development && !t.stage) {
+            t.questions = input.questions.map(assignment);
+            t.failure =
+              "Cannot build this committed project. Check required files, unsupported paths and dependency lock.";
+            try {
+              t.build = await host.build(t.tree);
+            } catch (error) {
+              if (
+                /^(Missing build input|Unsupported build input|Ineligible build input|Build tree exceeds)/.test(
+                  error.message,
+                )
+              )
+                t.failure = error.message;
+              throw error;
+            }
+            await active(id, t);
+          }
           const plan = {
             project: t.tree?.repository ?? project,
             ...(t.lease ? { generation: t.lease.generation } : {}),
@@ -216,7 +252,34 @@ export function investigationPlugin(
             call: c.id,
             primary,
             variant,
-            questions: host ? input.questions.map(assignment) : input.questions,
+            ...(t.build ? { objective: t.objective } : {}),
+            ...(t.revises ? { revises: t.revises } : {}),
+            ...(t.stage === "keep"
+              ? {
+                  keep: {
+                    task: t.saved.accepted.task,
+                    digest: t.saved.accepted.digest,
+                  },
+                }
+              : t.stage
+                ? {
+                    change: {
+                      ...input,
+                      tree: t.build,
+                      sol: solSessions.get(id),
+                      explored: t.explored,
+                      summary: t.checked.result.brief,
+                      dissent: t.checked.result.disagreements,
+                      attempt: t.proposal?.attempt,
+                      digest: t.proposal?.digest,
+                    },
+                  }
+                : {}),
+            questions:
+              t.stage === "keep"
+                ? []
+                : (t.questions ??
+                  (host ? input.questions.map(assignment) : input.questions)),
             base: content,
           };
           const signature = sign(JSON.stringify(plan));
@@ -225,6 +288,8 @@ export function investigationPlugin(
             plan: host
               ? {
                   ...plan,
+                  change: plan.change?.action,
+                  objective: undefined,
                   tree: undefined,
                   revision: t.tree.revision,
                   dirty: t.tree.dirty,
@@ -261,7 +326,9 @@ export function investigationPlugin(
                 unavailable:
                   "Worker pool unavailable. Check the controller and pod status.",
               }[reason] ??
-              "Dispatch rejected or explorer failed. Check worker receipts and workspace authorization before retrying.";
+              (t.change
+                ? "Change request denied. Check project approval, revision and worker receipts before retrying."
+                : "Dispatch rejected or explorer failed. Check worker receipts and workspace authorization before retrying.");
           }
           assert(r.ok);
           let packet;
@@ -271,7 +338,7 @@ export function investigationPlugin(
             const decoder = new TextDecoder();
             for await (const chunk of r.body) {
               partial += decoder.decode(chunk, { stream: true });
-              assert(partial.length <= 131072);
+              assert(partial.length <= (t.stage ? 512 * 1024 : 131072));
               const lines = partial.split("\n");
               partial = lines.pop();
               for (const line of lines) {
@@ -301,6 +368,105 @@ export function investigationPlugin(
             assert(!partial && packet);
           } else packet = await r.json();
           assert(packet.signature === sign(signature + packet.result));
+          if (t.stage === "keep") {
+            const accepted = t.saved.accepted;
+            assert.deepEqual(JSON.parse(packet.result), {
+              task: accepted.task,
+              digest: accepted.digest,
+            });
+            assert(
+              t.lease &&
+                accepted.generation === t.lease.generation &&
+                accepted.model === t.model,
+            );
+            await active(id, t);
+            const kept = await host.keep(t.tree, accepted, () => {
+              signal.throwIfAborted();
+              assert(
+                t.lease.current() &&
+                  turns.get(id) === t &&
+                  host.head() === t.tree.revision,
+              );
+            });
+            t.state = "brief";
+            t.stage = undefined;
+            t.checked = {
+              ...t.saved,
+              first: t.message,
+              result: { ...t.saved.result, ...kept },
+            };
+            audit({ action: "kept", ...kept });
+            return { content: JSON.stringify(t.checked.result) };
+          }
+          if (t.stage) {
+            await active(id, t);
+            const result = JSON.parse(packet.result);
+            assert(result.task);
+            if (input.action === "staff" || input.action === "correct") {
+              assert(
+                result.checks?.length === 2 &&
+                  result.checks.every(
+                    (x) => x.verdict.revision === result.digest,
+                  ),
+              );
+              audit({
+                action: "sol-feedback",
+                task: result.task,
+                digest: result.digest,
+              });
+              const brief = await consolidate(
+                id,
+                result.checks,
+                t,
+                signal,
+                true,
+              );
+              await active(id, t);
+              signal.throwIfAborted();
+              t.proposal = result;
+              t.checked.result = {
+                ...brief,
+                task: result.task,
+                digest: result.digest,
+                baseline: result.baseline ?? t.checked.result.baseline,
+                changes: result.edits,
+                checks: result.checks.map((x) => ({
+                  role: x.role,
+                  outcome: x.verdict.outcome,
+                  summary: x.summary,
+                })),
+                developer: input.developer,
+              };
+              t.stage = "decision";
+              t.state = "plan";
+            } else {
+              t.stage = undefined;
+              t.state = "brief";
+              const { edits, ...display } = result;
+              if (input.action === "accept") {
+                assert(
+                  result.digest === t.proposal.digest &&
+                    result.diff &&
+                    result.draft,
+                );
+                t.checked.accepted = {
+                  edits,
+                  digest: result.digest,
+                  generation: t.lease.generation,
+                  model: t.model,
+                  task: result.task,
+                };
+              } else assert(result.rejected);
+              t.checked.result = {
+                brief: t.checked.result.brief,
+                disagreements: t.checked.result.disagreements,
+                baseline: t.checked.result.baseline,
+                reason: input.reason,
+                ...display,
+              };
+            }
+            return { content: JSON.stringify(t.checked.result) };
+          }
           const {
             reports,
             task,
@@ -350,6 +516,11 @@ export function investigationPlugin(
               ...brief,
             };
             t.checked = { first: t.message, sol: solSessions.get(id), result };
+            if (t.build) {
+              t.explored = task;
+              t.stage = "staff";
+              t.state = "plan";
+            }
             return { content: JSON.stringify(result) };
           }
           verified.add(id);
@@ -367,6 +538,31 @@ export function investigationPlugin(
       await ctx.tool.transform((editor) => {
         for (const x of editor.list())
           if (!host || x.id !== "question") editor.remove(x.id);
+        if (host?.development)
+          editor.add({
+            name: "change",
+            description:
+              "Authorize the current change stage. Staff one developer and independent tester and reviewer, choose order. Accept only a verified digest, correct with a specific reason, reject, or keep on explicit request.",
+            input: {
+              type: "object",
+              properties: {
+                action: {
+                  type: "string",
+                  enum: ["staff", "correct", "accept", "reject", "keep"],
+                },
+                developer: { type: "integer", minimum: 1, maximum: 3 },
+                order: {
+                  type: "string",
+                  enum: ["parallel", "test-first", "review-first"],
+                },
+                reason: { type: "string", maxLength: 1000 },
+              },
+              required: ["action", "developer", "order", "reason"],
+              additionalProperties: false,
+            },
+            options: { permission: "investigate", codemode: false },
+            execute,
+          });
         editor.add({
           name: "investigate",
           input: {
@@ -434,15 +630,36 @@ export function investigationPlugin(
             }
             if (t.state === "develop") {
               assert(
-                fixture?.development === true &&
-                  /^http:\/\/127\.0\.0\.1:\d+\/investigate$/.test(
-                    fixture.controller,
-                  ),
+                host.development ||
+                  (fixture?.development === true &&
+                    /^http:\/\/127\.0\.0\.1:\d+\/investigate$/.test(
+                      fixture.controller,
+                    )),
               );
+              t.change = true;
+              t.objective = s;
+              if (host.development && /^(?:please )?revise\b/i.test(s)) {
+                const prior = t.saved?.accepted;
+                assert(prior, "Revisions require a prior accepted candidate");
+                t.revises = { task: prior.task, digest: prior.digest };
+              }
+              t.state = "plan";
+            }
+            if (
+              host.development &&
+              /^(?:please )?keep (?:it|this|the (?:verified |revised )?(?:change|candidate)) (?:on|in) a (?:new |separate )?local branch[.!]?$/i.test(
+                s,
+              )
+            ) {
+              assert(t.saved?.accepted);
+              t.stage = "keep";
               t.change = true;
               t.state = "plan";
             }
-            if (t.state === "plan" || !t.saved)
+            if (
+              (t.state === "plan" && t.stage !== "keep" && !t.revises) ||
+              !t.saved
+            )
               host.save(e.sessionID, t.tree, {
                 first: t.message,
                 sol: t.saved?.sol,
@@ -474,7 +691,9 @@ export function investigationPlugin(
           e.agent !== "coordinator"
             ? null
             : t?.state === "plan"
-              ? "investigate"
+              ? t.stage
+                ? "change"
+                : "investigate"
               : host && t?.state === "chat"
                 ? "question"
                 : null;
@@ -496,7 +715,15 @@ export function investigationPlugin(
               ? first
               : e.messages.findLastIndex((m) => m.role === "user");
           if (start >= 0) e.messages = e.messages.slice(start);
-          if (t.state === "plan" && t.saved?.result)
+          if (t.stage)
+            e.system.push({
+              type: e.system[0].type,
+              text:
+                "Call change exactly once without prose. Current stage " +
+                t.stage +
+                ". In staff choose developer 1 and a verification order. For a decision examine Sol's brief, address disagreements and accept only two passes, correct with specific instructions, or reject. Each developer may correct twice, then increment developer up to 3. Keep requires action keep. Supply a reason and all fields for every action. Never edit directly.",
+            });
+          if (t.state === "plan" && t.saved?.result && !t.stage)
             e.system.push({
               type: e.system[0].type,
               text:
@@ -536,7 +763,7 @@ export function investigationPlugin(
             );
             return;
           }
-          if (host && t?.state === "blocked") return;
+          if (host && t?.state === "blocked" && e.kind === "primary") return;
           if (host && e.kind === "primary" && t?.state === "refuse") {
             e.response = error(
               "This workspace is read-only. I can investigate the code and explain a change, but cannot make edits or generate a patch.",
@@ -589,7 +816,15 @@ export function investigationPlugin(
             await active(id, t);
             stage = "tools";
             if (t.state === "plan") {
-              assert(b.tools?.length === 1 && b.tools[0] === "investigate");
+              assert(
+                b.tools?.length === 1 &&
+                  b.tools[0] === (t.stage ? "change" : "investigate"),
+              );
+              if (t.stage && t.stage !== "keep")
+                assert(
+                  b.output === t.call.call_id &&
+                    JSON.stringify(b.result).includes(t.checked.result.task),
+                );
               t.state = "planning";
             } else {
               assert(
@@ -689,7 +924,7 @@ export function investigationPlugin(
               );
               return;
             }
-          if (host && t.checked) {
+          if (host && t.checked && !t.stage) {
             // A final answer may arrive after a selection change. Hold this
             // stream until the last byte and recheck before saving evidence.
             e.response = error(
@@ -726,11 +961,42 @@ export function investigationPlugin(
         if (t?.state !== "planning" || !response.ok) return;
         try {
           assert(t.state === "planning" && e.agent === "coordinator");
-          const ready = await adapter.plan(response, (args) => {
-            const questions = validate(args);
-            if (host) questions.forEach(assignment);
-            return questions;
-          });
+          const ready = await adapter.plan(
+            response,
+            (args) => {
+              if (t.stage) {
+                const decision = JSON.parse(args);
+                assert.deepEqual(Object.keys(decision).sort(), [
+                  "action",
+                  "developer",
+                  "order",
+                  "reason",
+                ]);
+                assert(
+                  (t.stage === "decision"
+                    ? ["accept", "correct", "reject"]
+                    : [t.stage]
+                  ).includes(decision.action),
+                );
+                assert(
+                  [1, 2, 3].includes(decision.developer) &&
+                    ["parallel", "test-first", "review-first"].includes(
+                      decision.order,
+                    ),
+                );
+                assert(
+                  typeof decision.reason === "string" &&
+                    decision.reason.trim() &&
+                    decision.reason.length <= 1000,
+                );
+                return decision;
+              }
+              const questions = validate(args);
+              if (host) questions.forEach(assignment);
+              return questions;
+            },
+            t.stage ? "change" : "investigate",
+          );
           assert(
             turns.get(e.sessionID) === t && t.model === fingerprint(e.model),
           );
