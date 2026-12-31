@@ -6,7 +6,11 @@
 
 Six disposable API and workspace checks passed. Seven Chrome prompts across two server lifetimes included five blocked requests with zero provider calls and two recoveries. These used the deployed executable with isolated state and scripted routes. The unprotected absence control returned unverified text. The [guard guide](../guard/README.md) describes enforcement and reproduction. After an idle check, supervised investigation resumed with inference paused. The historical uncertain send remains recorded.
 
-This source change leaves the watched manifests alone. A separate reviewed image pin, workspace upgrade and supervised test are still required. Hosted development stays disabled.
+[PR 38](https://github.com/goodguyryan/homeserver/pull/38) deployed the managed image `ad8c23ffd4c5` at `5a1b3eba0045`. The guarded server stayed in place. The controller, sender, worker configuration and allowlist matched the new digest. All three PVC identities were preserved. Release `7d2735afa13d9fda` matched the persistent files after reload. Seven API and workspace checks passed. After fixing timeouts in the private browser driver and waiting for the composer after restart, seven Chrome prompts passed again with five blocks and two recoveries.
+
+The first hosted import-audit task used Sol at medium effort and a separate Sol evidence session. Two explorer pods completed with four accounted Flash replies. The baseline tester was rejected before receiving a pod UID. The manifest used a 64-character task ID in the 63-character Kubernetes run label. The repair encodes all 32 bytes in a shorter label for change tasks and keeps the original ID in the ledger and worker protocol. UUID labels remain unchanged.
+
+Sample access was revoked. No developer ran and no candidate was kept. The pool returned to zero usage with supervised investigations enabled and inference paused. The one historical uncertain send remains recorded. After a separate reviewed managed image rollout, verify the existing sample base and local edits, then use a fresh native turn. Never resubmit the failed turn.
 
 ## Repeat locally
 
@@ -47,5 +51,5 @@ The last test drives native chat, SQLite, Fleet and the worker protocol. It uses
 Drain when idle, then run the reviewed `disable` operator script with the current main SHA while suspended. Verify empty development access. Keep the Git repository, branches, session history, PVCs and accounting. Recheck before restoring supervised read-only service.
 
 - **Workspace** Restore the previous loader and profile from the new release backups, reload and verify fresh setup on the existing projects.
-- **Controller** Revert controller, sender and worker together through GitOps to the managed digest from PR 36. Preserve SQLite and reconcile outstanding sends.
+- **Controller** Revert the label repair to the PR 38 managed digest through GitOps, including the sender, worker and matching allowlist. Keep development disabled. To roll back the whole 4C.1 deployment, restore the PR 36 managed digest and its matching workspace release. Preserve SQLite and reconcile outstanding sends.
 - **Server** This phase keeps the guarded server. If enforcement itself must be reverted, keep development disabled and follow the [separate server rollback](../guard/README.md). Stock 2.6.1 permits unverified text.

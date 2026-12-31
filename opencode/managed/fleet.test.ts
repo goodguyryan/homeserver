@@ -84,6 +84,25 @@ test("one backfill, final slot contention and dependency headroom", () => {
   assert.equal(demand([...dev, t]), 18);
   assert.throws(() => demand([item(3)]));
 });
+test("native change task IDs fit worker labels without losing identity", () => {
+  const explorer = item(2);
+  assert.equal(template(explorer, image).metadata.labels.run, explorer.task);
+  for (const role of ["tester", "developer", "reviewer"] as const) {
+    const lease = item(role === "developer" ? 4 : 2, role, "ff".repeat(32));
+    lease.generation = "c-" + "a".repeat(58);
+    lease.name = "oc-" + lease.generation;
+    const pod = template(lease, image);
+    for (const value of Object.values(pod.metadata.labels)) {
+      assert(value.length <= 63, "oversize Kubernetes label: " + value.length);
+      assert.match(value, /^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$/);
+    }
+    const live = { ...pod, metadata: { ...pod.metadata, uid: randomUUID() } };
+    validatePod(lease, live, image);
+    const other = { ...lease, task: lease.task.slice(0, -1) + "0" };
+    assert.throws(() => validatePod(other, live, image));
+    assert.equal(lease.task, "ff".repeat(32));
+  }
+});
 class Fake implements Cluster {
   pods = new Map<string, Pod>();
   sessions = new Map<string, Session>();
