@@ -10,7 +10,7 @@ assert(
     ROLE &&
     !existsSync("/var/run/secrets/kubernetes.io/serviceaccount/token"),
 );
-const session = new Session("/work", POD_UID, GENERATION, ROLE);
+const session = new Session("/work", POD_UID, GENERATION, ROLE, "/cache");
 const timeout = setTimeout(() => process.exit(2), 120000);
 const server = createServer(async (req, res) => {
   try {

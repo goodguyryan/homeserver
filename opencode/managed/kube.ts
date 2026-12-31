@@ -208,7 +208,9 @@ export class Kubernetes implements Cluster {
       method: "POST",
       body: JSON.stringify(a),
       redirect: "error",
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(
+        a.binding.generation.startsWith("c-") ? 55000 : 12000,
+      ),
     });
     assert.equal(response.status, 200, "worker refusal");
     const reader = response.body!.getReader();

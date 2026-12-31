@@ -1,0 +1,51 @@
+# Native Git changes
+
+## Deployment evidence
+
+[PR 36](https://github.com/goodguyryan/homeserver/pull/36) deployed 4C.0 on main at `53fc7a51606b`. Argo was synced and healthy. The running server (`7caab4851e32`) and controller and sender (`a4ef48773366`) matched their pins. The worker configuration matched the managed pin. The PVC release `1b54483709412366` matched the installed loader, modules and profile. A forced reload produced new setup events for retry and ms.
+
+Six disposable API and workspace checks passed. Seven Chrome prompts across two server lifetimes included five blocked requests with zero provider calls and two recoveries. These used the deployed executable with isolated state and scripted routes. The unprotected absence control returned unverified text. The [guard guide](../guard/README.md) describes enforcement and reproduction. After an idle check, supervised investigation resumed with inference paused. The historical uncertain send remains recorded.
+
+This source change leaves the watched manifests alone. A separate reviewed image pin, workspace upgrade and supervised test are still required. Hosted development stays disabled.
+
+## Repeat locally
+
+Use an authorized LF copy of the subsystem with no keys, home directories, databases, user repositories or private operational files. Use Node 22, Git and the locked dependencies. From `opencode/managed` run
+
+```sh
+npm ci --ignore-scripts
+npm run regression
+node --test ../native/*.test.mjs
+```
+
+Set `OPENCODE_TEST_BINARY` to the absolute guarded 2.6.1 executable. Then run
+
+```sh
+node --test --test-concurrency=1 ../guard/probe.mjs ../native/workspace.test.mjs ../guard/change.mjs
+```
+
+The last test drives native chat, SQLite, Fleet and the worker protocol. It uses simulated pods and scripted model responses. The TypeScript compiler, project tests, Git operations and session reconnection are real. It checks two explorers, then three on revision, a persistent separate Sol, reviewer dissent, a correction with fresh tests and review, revoked access, explicit local keep, untouched dirty and untracked files and zero outstanding leases. The independent managed checks cover duplicate dispatch, stale authority, cancellation and correction limits. The workspace and guard tests exercise model changes, missing readiness and stale responses.
+
+## Scope and controls
+
+- Only the public eight-file import-audit sample qualifies. The worker image carries TypeScript 5.9.3, Node types and undici-types from the locked install. The input fixture exceeds 8 KiB. Counting type-only declarations reproduces 321 instead of 1. Baseline typecheck and build must pass and the original test must fail.
+- The build inventory comes from committed Git content. The smaller investigation view can omit the lockfile or oversized files. Missing build inputs stop execution. The inventory supports up to 2,048 regular UTF-8 files, 1 MiB each and 8 MiB total. The controller additionally requires the exact sample tree. Changes are limited to TypeScript under src and regression tests under test. Existing regressions must remain. Package and compiler settings are fixed.
+- A signed turn binds the workspace, session, message, selected primary, effort, readiness generation and base. The controller challenges the active session around delegated operations. Sol receives reports first. The primary chooses explorer count, developer, verification order and decision. A correction may reuse the developer twice. Each changed digest needs a new tester and reviewer. The ceiling is three developer sessions and nine attempts. Expired or interrupted work requires reconciliation.
+- The shared quota is 20 GB. Developer sessions use 4 GB and other pods use 2 GB. Only the disposable tester runs the fixed compiler and test commands. Exploration uses four or six Flash calls. Each subsequent attempt allows one developer and one reviewer call, up to 18 additional calls per work item. The primary and Sol use subscription routes. No provider send is automatically retried after uncertainty.
+- A keep needs a new explicit user request in the same session, selection, base and generation and a fresh controller approval. A temporary Git index creates a new local ref with no checkout or publication. Reconnect within the active generation. After a reload or restart start fresh.
+
+## Supervised rollout and browser acceptance
+
+1. Follow the [drain, refresh and guard procedure](../guard/README.md) around the separate human-reviewed GitOps rollout. Preserve the server pin. Check image IDs, PVC identities, idle quota and existing liabilities. Repeat the disposable guard matrix. Keep both admissions suspended on failure.
+2. For an approved validation window, generate the private operator script with `node opencode/native/operator.mjs project <merged-main-sha>`. Review and run it on the existing private admin connection. It verifies the release, prepares or verifies the sample, forces reload, checks fresh setup and allows that commit for one hour. Admission remains suspended. Recheck idle and restore the prior supervised worker setting with inference paused. Never clear a stronger stop. No per-task registration is needed.
+3. In the native picker open `/home/opencode/investigations/import-audit`. Choose Coordinator, an enabled subscription primary and effort. Try “Fix it.” and verify clarification without delegation. Ask “Please fix runtime import counting so type-only declarations are ignored. Use two independent explorers.” Check the baseline, pod identities, Sol session, developer patch, passing typecheck, build, tests, independent review, digest, diff, limitations and PR draft.
+4. Ask “Revise the candidate to exclude inline type-only imports, preserving mixed imports. Use three explorers and review first.” Verify the new staffing and fresh checks against a different digest. Reconnect to this session. Ask “Keep it on a separate local branch.” Compare the branch with the checked diff and verify unchanged HEAD, index, dirty and untracked files. Never push generated work.
+5. During supervised negative runs check cancellation, duplicate submissions, selection changes, readiness loss, stale results and cleanup. Use `status` with the merged SHA for receipts. Reconcile provider liability and verify no remaining pods, leases, open tasks or queued sends before another run. Use disposable state for fault injection. Record actual hosted evidence separately.
+
+## Close the window and roll back
+
+Drain when idle, then run the reviewed `disable` operator script with the current main SHA while suspended. Verify empty development access. Keep the Git repository, branches, session history, PVCs and accounting. Recheck before restoring supervised read-only service.
+
+- **Workspace** Restore the previous loader and profile from the new release backups, reload and verify fresh setup on the existing projects.
+- **Controller** Revert controller, sender and worker together through GitOps to the managed digest from PR 36. Preserve SQLite and reconcile outstanding sends.
+- **Server** This phase keeps the guarded server. If enforcement itself must be reverted, keep development disabled and follow the [separate server rollback](../guard/README.md). Stock 2.6.1 permits unverified text.

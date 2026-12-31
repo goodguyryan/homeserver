@@ -62,10 +62,9 @@ export function grant(role: Grant["role"], scope: string): Grant {
     model: expected.providerID + "/" + expected.id,
   };
 }
-export class Control {
+export class TaskState {
   constructor(
     readonly store: Store,
-    private runner: Runner,
     readonly task: string,
     base: string,
     criteria: string,
@@ -103,6 +102,18 @@ export class Control {
       scope: String(row.scope),
       effort: this.effort,
     };
+  }
+}
+export class Control extends TaskState {
+  constructor(
+    store: Store,
+    private runner: Runner,
+    task: string,
+    base: string,
+    criteria: string,
+    effort = "high",
+  ) {
+    super(store, task, base, criteria, effort);
   }
   async bootstrap(existing?: string) {
     if (existing)

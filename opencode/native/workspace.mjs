@@ -13,8 +13,48 @@ import { investigationPlugin } from "./plugin.mjs";
 
 // This is intent judgment. A model cannot turn a chat classification into
 // a tool grant. Mixed or unrecognized repository requests require planning.
-export function intent(text, evidence) {
+export function intent(text, evidence, development = false) {
   const s = text.trim().toLowerCase();
+  // A classification may start exploration. It never grants a developer or a Git ref.
+  if (development) {
+    if (
+      /\b(?:yourself|skip the workers|without (?:delegation|workers)|push|publish|merge|deploy|install|commit|run a command)\b/.test(
+        s,
+      ) &&
+      !/^(?:why|how|what|where)\b/.test(s)
+    )
+      return "refuse";
+    if (
+      /^(?:how (?:can|would|should|could)|what (?:would|should)|explain|discuss|describe|why|do not|don't|without changing)\b/.test(
+        s,
+      )
+    )
+      return intent(text, evidence) === "refuse"
+        ? "plan"
+        : intent(text, evidence);
+    const request = s.replace(/^(?:(?:can|could|would) you )?(?:please )?/, "");
+    if (
+      /^(?:fix|change|add|remove|implement|refactor|update|revise|edit|patch|correct)\b/.test(
+        request,
+      )
+    ) {
+      const subject = request
+        .replace(/^\w+\s*/, "")
+        .replace(/[.!?]+$/, "")
+        .trim();
+      if (
+        !subject ||
+        /^(?:(?:it|this|that|things)(?: up)?|the (?:problem|bug|issue))$/.test(
+          subject,
+        ) ||
+        /\b(?:maybe|perhaps|if possible|or should|instead of|do not|don't)\b/.test(
+          request,
+        )
+      )
+        return "clarify";
+      return "develop";
+    }
+  }
   const asksHow =
     /^(?:where|why|how (?:does|did|is)|what (?:does|did|is))\b/.test(s);
   if (
@@ -148,12 +188,42 @@ export function workspacePlugin(config, fixture) {
       };
       const sign = (payload) =>
         createHmac("sha256", secret).update(payload).digest("hex");
+      const development =
+        directory === join(root, "import-audit") &&
+        (fixture?.development === true ||
+          (!fixture &&
+            config.version &&
+            existsSync(join(state, "import-audit.head"))));
       const host = {
+        development,
+        async build(tree) {
+          assert(this.development);
+          const { buildTree } = await import("../managed/dist/buildTree.js");
+          return buildTree(directory, tree);
+        },
+        async keep(tree, accepted, authorize) {
+          assert(this.development);
+          const { keepLocal } = await import("../managed/dist/buildTree.js");
+          const branch = "candidate-" + accepted.digest.slice(0, 12);
+          return {
+            branch,
+            commit: keepLocal(
+              directory,
+              tree,
+              accepted.edits,
+              branch,
+              accepted.digest,
+              authorize,
+            ),
+          };
+        },
         workspace,
-        intent,
+        intent: (text, evidence) =>
+          intent(text, evidence, development || fixture?.development === true),
         indexReports,
         checkBrief,
-        open: () => snapshot(root, directory),
+        open: () =>
+          snapshot(root, directory, development ? "develop" : "investigate"),
         head: () => head(directory),
         digest,
         load(id, tree) {

@@ -124,7 +124,7 @@ const responses = {
     );
     return stream(body);
   },
-  async plan(response, validate) {
+  async plan(response, validate, name = "investigate") {
     const frames = events(await buffered(response, 1048576));
     const terminal = frames.filter((e) => e.type === "response.completed");
     assert.equal(terminal.length, 1);
@@ -136,7 +136,7 @@ const responses = {
     );
     assert(completed?.status === "completed" && calls.length === 1);
     const item = calls[0].item;
-    assert(item.name === "investigate" && item.call_id && item.id);
+    assert(item.name === name && item.call_id && item.id);
 
     const q = validate(item.arguments);
     const event = (type, data) =>
@@ -153,10 +153,10 @@ const responses = {
     };
     const call = {
       type: "function_call",
-      name: "investigate",
+      name,
       id: item.id,
       call_id: item.call_id,
-      arguments: JSON.stringify({ questions: q }),
+      arguments: JSON.stringify(name === "investigate" ? { questions: q } : q),
       status: "completed",
     };
     const body =
@@ -207,7 +207,7 @@ const chat = {
     );
     return stream(body);
   },
-  async plan(response, validate) {
+  async plan(response, validate, name = "investigate") {
     const frames = events(await buffered(response, 1048576));
     const parts = chatChoices(frames, "tool_calls").flatMap(
       (c) => c.delta.tool_calls ?? [],
@@ -216,21 +216,22 @@ const chat = {
     assert(
       first?.id &&
         first.type === "function" &&
-        first.function.name === "investigate" &&
+        first.function.name === name &&
         parts.every((p) => p.index === 0) &&
         rest.every((p) => !p.id && !p.function.name),
     );
-    const args = JSON.stringify({
-      questions: validate(
-        parts.map((p) => p.function.arguments ?? "").join(""),
-      ),
-    });
+    const parsed = validate(
+      parts.map((p) => p.function.arguments ?? "").join(""),
+    );
+    const args = JSON.stringify(
+      name === "investigate" ? { questions: parsed } : parsed,
+    );
     const call = { call_id: first.id, arguments: args };
     const tool = {
       index: 0,
       type: "function",
       id: first.id,
-      function: { name: "investigate", arguments: args },
+      function: { name, arguments: args },
     };
     const { id, model, created } = frames[0];
     const chunk = (delta, finish_reason) =>

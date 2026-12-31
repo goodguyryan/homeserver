@@ -23,7 +23,7 @@ if (
       readFileSync(new URL("../port-loader.json", import.meta.url), "utf8"),
     ),
   );
-const investigations = nativeServer(fleet, app.desk.spend);
+const investigations = nativeServer(fleet, app.desk.spend, false, "/cache");
 await app.tick();
 investigations.listen(8082, "0.0.0.0");
 serve(app, process.env.OPENCODE_PASSWORD!, process.env.ORIGIN!).listen(

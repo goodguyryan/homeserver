@@ -17,8 +17,13 @@ import type { Spend } from "./spend.js";
 import { hash } from "./project.js";
 import { digest, type Snapshot } from "./snapshot.js";
 import { sample, checkQuestions, type Report } from "./explorer.js";
+import { runChange, type ChangeOrder, changeSchema } from "./changeRun.js";
 
 export type Plan = {
+  keep?: { task: string; digest: string };
+  objective?: string;
+  revises?: { task: string; digest: string };
+  change?: ChangeOrder;
   generation?: string;
   workspace?: string;
   tree?: Snapshot;
@@ -36,7 +41,9 @@ const mac = (key: string, data: string) =>
   createHmac("sha256", key).update(data).digest("hex");
 export function schema(db: Store) {
   db.db
-    .exec(`CREATE TABLE IF NOT EXISTS native_sample(id TEXT PRIMARY KEY,port INTEGER,secret TEXT,expires INTEGER);
+    .exec(`CREATE TABLE IF NOT EXISTS native_change_access(project TEXT PRIMARY KEY,revision TEXT,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS change_ticket(task TEXT PRIMARY KEY, plan TEXT, signature TEXT, attempt TEXT);
+ CREATE TABLE IF NOT EXISTS native_sample(id TEXT PRIMARY KEY,port INTEGER,secret TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS native_plan(task TEXT PRIMARY KEY,project TEXT REFERENCES native_sample(id),primary_model TEXT,plan TEXT,signature TEXT,UNIQUE(project,primary_model),UNIQUE(project,plan));
  CREATE TABLE IF NOT EXISTS native_workspace(id TEXT PRIMARY KEY,secret TEXT,providers TEXT,enabled INTEGER);
  CREATE TABLE IF NOT EXISTS native_proof(nonce TEXT PRIMARY KEY,signature TEXT,operation TEXT,expires INTEGER,answer TEXT);
@@ -73,7 +80,7 @@ export function enableWorkspace(db: Store, providers = ["openai"]) {
   );
   return { workspace, secret };
 }
-function verify(db: Store, p: Plan, signature: string, admit = false) {
+export function verify(db: Store, p: Plan, signature: string, admit = false) {
   assert(
     /^ses_[a-zA-Z0-9]+$/.test(p.session) &&
       /^msg_[a-zA-Z0-9]+$/.test(p.message) &&
@@ -81,7 +88,22 @@ function verify(db: Store, p: Plan, signature: string, admit = false) {
       p.call &&
       p.call.length <= 256,
   );
-  checkQuestions(p.questions);
+  if (p.keep) assert(p.questions.length === 0 && !p.change && !p.objective);
+  else checkQuestions(p.questions);
+  if (p.keep || p.change || p.objective !== undefined) {
+    assert(
+      p.workspace && p.generation && p.tree && p.project === "import-audit",
+    );
+    assert(
+      db.one(
+        "SELECT 1 FROM native_change_access WHERE project=? AND revision=? AND expires>?",
+        p.project,
+        p.tree.revision,
+        Date.now(),
+      ),
+      "Development is not enabled for this commit",
+    );
+  }
   if (p.workspace !== undefined) {
     const row = db.one(
       "SELECT * FROM native_workspace WHERE id=? AND enabled=1",
@@ -170,7 +192,7 @@ export function nativeGrant(db: Store, session: string) {
 }
 // The sender and controller share SQLite, not a process. Only the active
 // request can answer a new challenge. A saved signed plan cannot do so.
-async function challenge(
+export async function challenge(
   db: Store,
   signature: string,
   operation: string,
@@ -278,6 +300,9 @@ export async function investigate(
         !f.fault &&
         !db.one(
           "SELECT 1 FROM development WHERE state IN ('queued','running')",
+        ) &&
+        !db.one(
+          "SELECT 1 FROM change_ticket JOIN tasks USING(task) WHERE state='open'",
         ) &&
         !db.one(
           "SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state='open'",
@@ -455,8 +480,14 @@ export async function investigate(
     if (!wasEnabled) f.pause();
   }
 }
-export function nativeServer(f: Fleet, spend: Spend, stockFixture = false) {
+export function nativeServer(
+  f: Fleet,
+  spend: Spend,
+  stockFixture = false,
+  cache?: string,
+) {
   schema(f.db);
+  changeSchema(f, spend);
   f.db.run("DELETE FROM native_proof");
   const live = new Map<string, string>();
   for (const r of f.db.all(
@@ -502,7 +533,12 @@ export function nativeServer(f: Fleet, spend: Spend, stockFixture = false) {
         return;
       }
       assert(req.url === "/investigate");
-      const { plan, signature } = await body(req, 320 * 1024);
+      const { plan, signature } = await body(
+        req,
+        cache ? 720 * 1024 : 320 * 1024,
+      );
+      if (plan.change || plan.keep || plan.objective !== undefined)
+        assert(cache && !stockFixture && plan.workspace && plan.generation);
       if (
         plan.workspace &&
         !(stockFixture && req.socket.localAddress === "127.0.0.1")
@@ -525,7 +561,57 @@ export function nativeServer(f: Fleet, spend: Spend, stockFixture = false) {
         }, 40);
         await challenge(f.db, signature, plan.workspace + "/admit", signal);
       }
-      const result = await investigate(f, spend, plan, signature, signal);
+      if (plan.keep) {
+        assert(
+          owner &&
+            f.enabled &&
+            f.ready &&
+            !f.fault &&
+            f.db.one("SELECT 1 FROM inference_policy WHERE state='paused'"),
+        );
+        verify(f.db, plan, signature, true);
+        const record = f.db.one(
+          "SELECT criteria FROM tasks JOIN change_ticket USING(task) WHERE task=? AND state='accepted' AND digest=?",
+          plan.keep.task,
+          plan.keep.digest,
+        );
+        assert(record);
+        const prior = JSON.parse(String(record.criteria));
+        assert(prior.message !== plan.message);
+        assert.deepEqual(
+          { ...prior, message: plan.message },
+          {
+            workspace: plan.workspace,
+            session: plan.session,
+            message: plan.message,
+            primary: plan.primary,
+            variant: plan.variant,
+            generation: plan.generation,
+            project: plan.project,
+            revision: plan.tree.revision,
+          },
+        );
+        const result = JSON.stringify(plan.keep);
+        res.end(
+          JSON.stringify({
+            result,
+            signature: mac(live.get(owner)!, signature + result),
+          }) + "\n",
+        );
+        return;
+      }
+      const result = plan.change
+        ? await (async () => {
+            assert(owner && live.has(owner));
+            const result = JSON.stringify(
+              await runChange(f, spend, plan, signature, signal, cache!),
+            );
+            return {
+              result,
+              signature: mac(live.get(owner)!, signature + result),
+            };
+          })()
+        : await investigate(f, spend, plan, signature, signal);
       if (owner) {
         res.end(JSON.stringify(result) + "\n");
         return;
