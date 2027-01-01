@@ -10,7 +10,25 @@ Six disposable API and workspace checks passed. Seven Chrome prompts across two 
 
 The first hosted import-audit task used Sol at medium effort and a separate Sol evidence session. Two explorer pods completed with four accounted Flash replies. The baseline tester was rejected before receiving a pod UID. The manifest used a 64-character task ID in the 63-character Kubernetes run label. The repair encodes all 32 bytes in a shorter label for change tasks and keeps the original ID in the ledger and worker protocol. UUID labels remain unchanged.
 
-Sample access was revoked. No developer ran and no candidate was kept. The pool returned to zero usage with supervised investigations enabled and inference paused. The one historical uncertain send remains recorded. After a separate reviewed managed image rollout, verify the existing sample base and local edits, then use a fresh native turn. Never resubmit the failed turn.
+[PR 40](https://github.com/goodguyryan/homeserver/pull/40) deployed the label repair at `a865c38cc091`. Controller, sender, worker configuration and admission policy matched `261e83400fb4`. The server, three PVCs and workspace release stayed unchanged. Deployed API and workspace checks passed again. Chrome passed seven prompts across two lifetimes. All three project roots reported fresh setup after reload.
+
+The first post-rollout exploration stopped before synthesis. All four Flash replies were accounted for. A separate native session used Sol at medium effort on the same eight-file sample at `2a4b55098f18`. Two explorer pods completed and a separate Sol session consolidated the evidence. The primary authorized parallel verification.
+
+| Hosted stage | Receipt |
+| --- | --- |
+| Baseline tester | Typecheck and build passed. The original test failed with `321 !== 1`. |
+| Developer | A 4 GB worker authored candidate `1d63a088cfabd8ca2a3b9b090fcbb7082f2e6b095f9fb4d8cfc56813ecd79ccb`. |
+| Independent tester and reviewer | Separate 2 GB workers passed the same candidate. Typecheck and build exited zero. Two tests passed. |
+| Sol feedback | The subscription returned two unrecognized citations. The plugin blocked the handoff. No primary decision, accepted diff, revision or local branch followed. |
+| Cleanup | The idle developer timed out after the blocked response. Its task closed with an active attempt in history. Six Flash calls had observed replies. All pods and leases cleared, quota returned to zero, and the original dirty and untracked files remained. |
+
+Development access was revoked, supervised investigation remained enabled and inference returned to paused. The single historical uncertain provider liability is unchanged. Never replay a failed turn.
+
+## Workspace feedback repair
+
+The earlier Sol profile illustrated `R1.1` and `R2.1` for exploration, while verdict packets required `R1` and `R2` alongside evidence hashes. The revised packet places each original verdict under a single evidence ID in the same format as exploration. The profile directs Sol to copy the current required IDs. Validation still requires both reports exactly once. Unrecognized citations stop the decision and surface a feedback error.
+
+This repair changes the persistent plugin and profile only. After review and merge, drain when idle, refresh from the merged tree and repeat the deployed guard matrix with the existing image pins. Check the previous receipts before a fresh session. A hosted revision, reconnection and explicit local keep remain unverified until that session completes.
 
 ## Repeat locally
 
@@ -50,6 +68,6 @@ The last test drives native chat, SQLite, Fleet and the worker protocol. It uses
 
 Drain when idle, then run the reviewed `disable` operator script with the current main SHA while suspended. Verify empty development access. Keep the Git repository, branches, session history, PVCs and accounting. Recheck before restoring supervised read-only service.
 
-- **Workspace** Restore the previous loader and profile from the new release backups, reload and verify fresh setup on the existing projects.
+- **Workspace** Restore the previous loader and profile from the new release backups, reload and verify fresh setup on the existing projects. For the feedback repair the prior release is `7d2735afa13d9fda`. Keep development disabled on that release.
 - **Controller** Revert the label repair to the PR 38 managed digest through GitOps, including the sender, worker and matching allowlist. Keep development disabled. To roll back the whole 4C.1 deployment, restore the PR 36 managed digest and its matching workspace release. Preserve SQLite and reconcile outstanding sends.
 - **Server** This phase keeps the guarded server. If enforcement itself must be reverted, keep development disabled and follow the [separate server rollback](../guard/README.md). Stock 2.6.1 permits unverified text.

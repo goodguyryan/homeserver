@@ -24,7 +24,12 @@ import {
 } from "../managed/dist/investigation.js";
 import { routes } from "./protocol.mjs";
 import { workspaceProfile } from "./profile.mjs";
-import { assignment, reportLimit } from "./plugin.mjs";
+import {
+  assignment,
+  reportLimit,
+  feedbackPacket,
+  checkFeedback,
+} from "./plugin.mjs";
 import { intent, indexReports, checkBrief } from "./workspace.mjs";
 test("Sol can cite only observed evidence in the current packet and must cover each report", () => {
   const reports = ["example/stop.js:1", "lib/defaults.js:1"].map((c) => ({
@@ -58,6 +63,58 @@ test("Sol can cite only observed evidence in the current packet and must cover e
   assert.throws(() =>
     checkBrief(reports, { ...data, brief: "example/stop.js:32" }),
   );
+});
+
+test("Sol feedback must cite both checked verdicts without substituting hashes or stale references", () => {
+  for (const roles of [
+    ["tester", "reviewer"],
+    ["reviewer", "tester"],
+  ]) {
+    const reports = roles.map((role, i) => ({
+      role,
+      uid: randomUUID(),
+      verdict: {
+        evidence: [String(i).repeat(64)],
+        outcome: i ? "fail" : "pass",
+      },
+    }));
+    const { citationsRequired, reports: indexed } = feedbackPacket(reports);
+    assert.deepEqual(citationsRequired, ["R1.1", "R2.1"]);
+    assert.deepEqual(
+      indexed.map((r) => r.evidence[0].id),
+      citationsRequired,
+    );
+    assert.deepEqual(
+      indexed.map((r) => r.evidence[0].raw),
+      reports,
+    );
+    const data = {
+      brief: "One check failed.",
+      disagreements: "One blocker remains.",
+      citations: ["R2.1", "R1.1"],
+    };
+    assert.deepEqual(
+      checkFeedback({ ...data, extra: "ignore" }, citationsRequired),
+      data,
+    );
+    for (const citations of [
+      ["R1", "R2"],
+      ["R1.1"],
+      ["R1.1", "R1.1"],
+      ["R1.1", "R2.2"],
+      [...citationsRequired, "R3.1"],
+      reports.map((r) => r.verdict.evidence[0]),
+      reports.map((r) => r.uid),
+      null,
+    ])
+      assert.throws(() =>
+        checkFeedback({ ...data, citations }, citationsRequired),
+      );
+    assert.throws(() =>
+      checkFeedback({ ...data, disagreements: "" }, citationsRequired),
+    );
+    assert.throws(() => feedbackPacket([reports[0], reports[0]]));
+  }
 });
 
 test("the offline adapter rejects nested, split-identity and unfinished calls before display", async () => {

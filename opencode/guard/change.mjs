@@ -262,11 +262,23 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
       };
     }
     if (last.includes("RAW explorer evidence") || last.includes("verdict")) {
+      const input = b.input.at(-1).content;
+      const packet = JSON.parse(
+        typeof input === "string" ? input : input[0].text,
+      );
+      const citations = packet.reports.map((r) => r.evidence[0].id);
+      if (last.includes("verdict")) {
+        assert.deepEqual(packet.citationsRequired, citations);
+        assert.deepEqual(citations, ["R1.1", "R2.1"]);
+        assert(
+          packet.reports.every(
+            (r) => r.evidence[0].raw.verdict.evidence.length === 1,
+          ),
+        );
+      }
       return JSON.stringify({
         brief: "Only runtime imports should count.",
-        citations: last.includes("verdict")
-          ? ["R1", "R2"]
-          : ["R1.1", "R2.1", ...(revise ? ["R3.1"] : [])],
+        citations,
         disagreements: last.includes("Add a mixed import")
           ? "The reviewer requests a mixed import regression."
           : "none",
