@@ -29,7 +29,11 @@ export function template(l: Lease, image: string) {
         app: "scripted-worker",
         role: l.role,
         generation: l.generation,
-        run: l.task,
+        // A SHA-256 change task has 64 hex characters. Kubernetes permits
+        // 63 per label. Encode all 32 bytes, keeping UUID run labels intact.
+        run: /^[0-9a-f]{64}$/.test(l.task)
+          ? "sha256." + Buffer.from(l.task, "hex").toString("base64url") + ".v1"
+          : l.task,
       },
     },
     spec: {

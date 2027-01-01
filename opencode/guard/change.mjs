@@ -70,6 +70,8 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
       async create(l) {
         const pod = template(l, image),
           id = randomUUID();
+        for (const value of Object.values(pod.metadata.labels))
+          assert.match(value, /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,61}[a-zA-Z0-9]$/);
         pod.metadata.uid = id;
         pod.status = { phase: "Running", podIP: "127.0.0.1" };
         pods.set(l.name, pod);
