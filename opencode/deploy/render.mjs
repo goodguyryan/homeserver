@@ -14,7 +14,7 @@ for (const address of [service, endpoint]) {
 }
 assert.notEqual(service, endpoint);
 const image =
-  "ghcr.io/goodguyryan/homeserver-opencode@sha256:261e83400fb45e01cd3765dd6691fef75df9c57cbd3968b7178a07d4642c1ed0";
+  "ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8";
 const read = (file) =>
   readFileSync(new URL(file, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const ingress =
