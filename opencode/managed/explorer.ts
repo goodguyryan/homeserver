@@ -48,6 +48,11 @@ export function checkQuestions(q: string[]) {
     q.length,
   );
 }
+// Use the same source boundary in the pod and when verifying its receipt.
+// Preserve internal blank lines so following citations keep their line numbers.
+export function sourceLines(text: string) {
+  return text.trimEnd().split(/\r?\n/);
+}
 export type Report = { finding: string; citations: string[] };
 export function checkReport(r: Report, lines: string[]) {
   assert.deepEqual(Object.keys(r).sort(), ["citations", "finding"]);
@@ -191,7 +196,7 @@ export class Explorer {
 function inspect(dir: string, names: string[], terms: string[]) {
   const docs = names.map((name) => ({
     name,
-    lines: readFileSync(join(dir, name), "utf8").split(/\r?\n/),
+    lines: sourceLines(readFileSync(join(dir, name), "utf8")),
   }));
   const hits = (s: string) =>
     terms.some((t) => s.toLowerCase().includes(t.toLowerCase()));

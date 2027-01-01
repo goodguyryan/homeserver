@@ -28,7 +28,24 @@ Development access was revoked, supervised investigation remained enabled and in
 
 The earlier Sol profile illustrated `R1.1` and `R2.1` for exploration, while verdict packets required `R1` and `R2` alongside evidence hashes. The revised packet places each original verdict under a single evidence ID in the same format as exploration. The profile directs Sol to copy the current required IDs. Validation still requires both reports exactly once. Unrecognized citations stop the decision and surface a feedback error.
 
-This repair changes the persistent plugin and profile only. After review and merge, drain when idle, refresh from the merged tree and repeat the deployed guard matrix with the existing image pins. Check the previous receipts before a fresh session. A hosted revision, reconnection and explicit local keep remain unverified until that session completes.
+[PR 41](https://github.com/goodguyryan/homeserver/pull/41) merged at `c8ac803188ca`. The idle drain checked the existing tasks and liabilities before the workspace refresh. Release `85dcba2d8f9cc1f2` matched the installed bytes and reloaded on all three roots. The server stayed at `7caab4851e32`, the managed image at `261e83400fb4` and all PVC identities were preserved. Eight API and workspace checks passed. Chrome verified five blocks with zero sends and two recoveries over two server lifetimes on disposable routes.
+
+## Hosted acceptance on the PR 41 workspace
+
+The live development demonstration used normal prompts through the native session API, subscription Sol at medium effort and a separate persistent Sol evidence session. The browser checks above covered enforcement. The eight-file public sample had 13,558 bytes of committed inputs at `2a4b55098f18`. Both accepted tasks reproduced `321 !== 1` on that base.
+
+| Stage | Observed outcome |
+| --- | --- |
+| Initial fix | Two explorers, parallel testing and review. The first implementation failed compilation. The primary requested a correction and accepted `ca755cbef193` after fresh checks. |
+| Revision | Three explorers, review first. A test caught empty named imports returning zero. The primary requested a correction. Fresh tester and reviewer pods passed `97e3f4b5b42b`. |
+| Presentation | Each accepted answer contained the checked diff, changed files, full digest and draft. Applying each patch to a disposable index over the original files reproduced its digest. |
+| Reconnect and keep | The same session retained the revised digest. An explicit keep created a local branch from the pinned base. Its tree matched the verified digest. HEAD, index, tracked edits and the untracked note stayed unchanged. No remote was configured. |
+
+Two intervening turns stopped safely. A developer correction rewrote a protected baseline test. A separate explorer cited a trailing blank line absent from the controller's line inventory. The next request started from the accepted parent after reconciliation. Across all four turns, 31 Flash replies were observed and 27 distinct pods were released. Two blocked queue entries had no provider dispatch. There were no new uncertain provider sends. The access grant was removed and the worker pool returned to zero with supervised investigations enabled and inference paused.
+
+## Explorer line boundaries
+
+Two failed hosted reports each passed pod validation and failed controller validation on one trailing blank citation. The successful demonstration requested nonblank citations. The source repair shares the existing controller line boundary with the worker. The regression checks LF and CRLF files, interior blank lines, trailing whitespace and forged out-of-range references. It needs a separate reviewed managed image rollout. Leave the server and workspace pins unchanged.
 
 ## Repeat locally
 
@@ -69,5 +86,5 @@ The last test drives native chat, SQLite, Fleet and the worker protocol. It uses
 Drain when idle, then run the reviewed `disable` operator script with the current main SHA while suspended. Verify empty development access. Keep the Git repository, branches, session history, PVCs and accounting. Recheck before restoring supervised read-only service.
 
 - **Workspace** Restore the previous loader and profile from the new release backups, reload and verify fresh setup on the existing projects. For the feedback repair the prior release is `7d2735afa13d9fda`. Keep development disabled on that release.
-- **Controller** Revert the label repair to the PR 38 managed digest through GitOps, including the sender, worker and matching allowlist. Keep development disabled. To roll back the whole 4C.1 deployment, restore the PR 36 managed digest and its matching workspace release. Preserve SQLite and reconcile outstanding sends.
+- **Controller** For the explorer repair, restore the PR 40 managed digest `261e83400fb4` for controller, sender, workers and admission policy together through GitOps. To revert the label repair too, restore the PR 38 managed digest and its matching allowlist. Keep development disabled. To roll back the whole 4C.1 deployment, restore the PR 36 managed digest and its matching workspace release. Preserve SQLite and reconcile outstanding sends.
 - **Server** This phase keeps the guarded server. If enforcement itself must be reverted, keep development disabled and follow the [separate server rollback](../guard/README.md). Stock 2.6.1 permits unverified text.

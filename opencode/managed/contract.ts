@@ -6,7 +6,13 @@ import { validate } from "./gates.js";
 import type { Role } from "./server.js";
 import type { IncomingMessage } from "node:http";
 import { workspace, digest, canaryFile } from "./candidate.js";
-import { Explorer, generation, checkReport, sources } from "./explorer.js";
+import {
+  Explorer,
+  generation,
+  checkReport,
+  sourceLines,
+  sources,
+} from "./explorer.js";
 import { changeStep, verifyStep } from "./changeWorker.js";
 
 export type Binding = {
@@ -80,10 +86,7 @@ export function verifyReceipt(a: Assignment, r: Receipt) {
       checkReport(
         v.report,
         Object.entries(sources(p.input)).flatMap(([name, code]) =>
-          code
-            .trimEnd()
-            .split("\n")
-            .map((line, i) => name + ":" + (i + 1) + " " + line),
+          sourceLines(code).map((line, i) => name + ":" + (i + 1) + " " + line),
         ),
       );
     } else {

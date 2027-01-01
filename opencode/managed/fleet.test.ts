@@ -1425,6 +1425,88 @@ import { digest as contentDigest, snapshot } from "./snapshot.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 
+import { generation as searchGeneration } from "./explorer.js";
+
+test("explorer and controller agree on the last citable line for LF and CRLF files", async () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const tree = {
+      repository: "audit",
+      revision: "b".repeat(40),
+      dirty: false,
+      omitted: 0,
+      files: {
+        "src/a.ts": ["// header", "", "export const value = 7;", "  ", ""].join(
+          eol,
+        ),
+        "src/b.ts": "export const other = 2;" + eol,
+      },
+    };
+    const input = { tree, question: "Which values are exported?" };
+    const owner = {
+      task: randomUUID(),
+      session: randomUUID(),
+      grant: randomUUID(),
+    };
+    const generation = searchGeneration(owner, input);
+    const expires = Date.now() + 30000;
+    const uid = randomUUID();
+    const worker = new Session(home(), uid, generation, "flash");
+    const step = (sequence: number, answer?: object): Assignment => {
+      const prompt =
+        "P2:" +
+        JSON.stringify({
+          action: "search",
+          input,
+          answer: JSON.stringify(answer),
+        });
+      return {
+        prompt,
+        badReviews: 0,
+        binding: {
+          ...owner,
+          version: 1,
+          uid,
+          generation,
+          role: "flash",
+          gb: 2,
+          base: contentDigest(tree),
+          sequence,
+          dispatch: randomUUID(),
+          attempt: "",
+          input: inputDigest(prompt, 0),
+          expires,
+        },
+      };
+    };
+    await worker.run(step(1));
+    const search = step(2, { search: ["export"] });
+    const result = await worker.run(search);
+    verifyReceipt(search, result);
+    const context: string[] = JSON.parse(JSON.parse(result.text).ask).context;
+    const citations = context.map((line) => line.split(" ")[0]);
+    assert(
+      citations.includes("src/a.ts:3") && citations.includes("src/b.ts:1"),
+    );
+    const final = step(3, { finding: "7 and 2", citations });
+    const receipt = await worker.run(final);
+    verifyReceipt(final, receipt);
+    for (const ref of ["src/a.ts:4", "src/a.ts:5", "src/b.ts:2"]) {
+      assert(!citations.includes(ref));
+      const report = { finding: "unsupported", citations: [ref] };
+      const forged = step(3, report);
+      const text = JSON.stringify({ report });
+      assert.throws(() =>
+        verifyReceipt(forged, {
+          ...receipt,
+          binding: forged.binding,
+          text,
+          output: hash(text),
+        }),
+      );
+    }
+  }
+});
+
 test("native workspace binds repeated turns to committed blobs and follows imports within the Flash limit", async (t) => {
   const { app, fleet, api } = await setup(),
     db = fleet.db,
