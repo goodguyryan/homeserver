@@ -53,6 +53,29 @@ const sampleIntent = (s, hasBrief) => {
     return "followup";
   return "plan";
 };
+// Use the same per-report evidence IDs as exploration. Keep raw verdicts
+// intact for Sol, including their separate log and patch hashes.
+export function feedbackPacket(reports) {
+  assert.deepEqual(reports.map((r) => r.role).sort(), ["reviewer", "tester"]);
+  const citationsRequired = ["R1.1", "R2.1"];
+  return {
+    citationsRequired,
+    reports: reports.map((raw, i) => ({
+      role: raw.role,
+      evidence: [{ id: citationsRequired[i], raw }],
+    })),
+  };
+}
+export function checkFeedback({ brief, disagreements, citations }, required) {
+  assert(
+    [brief, disagreements].every(
+      (x) => typeof x === "string" && x.trim() && x.length <= 6000,
+    ),
+  );
+  assert(Array.isArray(citations));
+  assert.deepEqual([...citations].sort(), required);
+  return { brief, disagreements, citations };
+}
 function validate(args) {
   const input = JSON.parse(args);
   assert.deepEqual(Object.keys(input), ["questions"]);
@@ -130,16 +153,16 @@ export function investigationPlugin(
         solSessions.set(id, sessionID);
         await active(id, t);
         signal.throwIfAborted();
+        const packet = feedback
+          ? feedbackPacket(reports)
+          : {
+              reports: host ? host.indexReports(reports, t.tree) : reports,
+            };
         const q = { sessionID },
           input = JSON.stringify({
             revision: t.tree?.revision,
             message: t.message,
-            ...(feedback ? { citationsRequired: ["R1", "R2"] } : {}),
-            reports: feedback
-              ? reports.map((r, i) => ({ id: "R" + (i + 1), ...r }))
-              : host
-                ? host.indexReports(reports, t.tree)
-                : reports,
+            ...packet,
           });
         assert(!solTurns.has(sessionID));
         solTurns.set(sessionID, input);
@@ -160,16 +183,7 @@ export function investigationPlugin(
           const result = JSON.parse(
             text(m).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""),
           );
-          if (feedback) {
-            assert(
-              typeof result.brief === "string" &&
-                result.brief.trim() &&
-                typeof result.disagreements === "string" &&
-                result.disagreements.trim(),
-            );
-            assert.deepEqual([...result.citations].sort(), ["R1", "R2"]);
-            return result;
-          }
+          if (feedback) return checkFeedback(result, packet.citationsRequired);
           if (host) return host.checkBrief(reports, result);
           const { brief, citations, disagreements } = result;
           assert(
@@ -411,9 +425,12 @@ export function investigationPlugin(
               );
               audit({
                 action: "sol-feedback",
+                session: id,
                 task: result.task,
                 digest: result.digest,
               });
+              t.failure =
+                "Sol could not summarize both checks. Check the evidence session and its citations. The candidate was not accepted.";
               const brief = await consolidate(
                 id,
                 result.checks,
@@ -423,6 +440,7 @@ export function investigationPlugin(
               );
               await active(id, t);
               signal.throwIfAborted();
+              t.failure = undefined;
               t.proposal = result;
               t.checked.result = {
                 ...brief,
