@@ -13,9 +13,11 @@ import type { FlashSender } from "./inference.js";
 import type { Result } from "./gates.js";
 import { verifyReceipt } from "./contract.js";
 import { modelStep } from "./changeWorker.js";
-import { sampleProject } from "./importAudit.js";
 
 export type ChangeOrder = {
+  developerGB?: number;
+  reviewerGB?: number;
+  testerGB?: number;
   explored: string;
   sol: string;
   summary: string;
@@ -78,7 +80,14 @@ export function changeGrant(db: Store, session: string) {
   );
   assert(current);
   const role = String(row.role);
-  assert(row.gb === (role === "developer" ? 4 : 2));
+  assert(
+    row.gb ===
+      (role === "developer"
+        ? (d.developerGB ?? 4)
+        : role === "tester"
+          ? (d.testerGB ?? 2)
+          : (d.reviewerGB ?? 2)),
+  );
   if (role === "developer")
     assert(
       current.worker === session && row.slot === "developer-" + d.developer,
@@ -117,7 +126,7 @@ export async function sendChange(
     g = await confirmChange(db, session, "change/send/" + id);
   const row = db.one(
     `SELECT d.receipt,d.assignment FROM deliveries d JOIN leases l ON l.session=d.session JOIN provider_queue q ON q.id=d.dispatch
- WHERE d.dispatch=? AND d.session=? AND l.phase='owned' AND l.task=? AND q.op='change' AND q.state='sending' AND d.sequence IN (1,3,5)`,
+ WHERE d.dispatch=? AND d.session=? AND l.phase='owned' AND l.task=? AND q.op='change' AND q.state='sending' AND d.sequence BETWEEN 1 AND 35 AND d.sequence%2=1`,
     id,
     session,
     task,
@@ -173,7 +182,6 @@ export async function runChange(
   p: Plan,
   signature: string,
   signal: AbortSignal,
-  cache: string,
 ) {
   const db = f.db,
     d = p.change!;
@@ -183,15 +191,22 @@ export async function runChange(
     p.workspace &&
       p.tree &&
       p.generation &&
-      p.project === "import-audit" &&
+      p.enrollment &&
       p.objective?.trim() &&
       p.objective.length <= 1500,
   );
-  assert.equal(
-    complete(p.tree.revision, sampleProject(cache)).digest,
-    d.tree.digest,
-    "Project differs from approved sample",
+  const recipe = JSON.parse(
+    String(
+      db.one(
+        "SELECT recipe FROM native_enrollment WHERE workspace=? AND project=? AND enrollment=?",
+        p.workspace,
+        p.project,
+        p.enrollment,
+      )!.recipe,
+    ),
   );
+  for (const gb of [d.developerGB, d.testerGB, d.reviewerGB])
+    assert(gb === undefined || [2, 4].includes(gb));
   assert(
     d.tree.base === p.tree.revision &&
       complete(d.tree.base, d.tree.files).digest === d.tree.digest,
@@ -224,6 +239,7 @@ export async function runChange(
   assert([1, 2, 3].includes(d.developer));
   const turn: Turn = {
     workspace: p.workspace,
+    enrollment: p.enrollment,
     session: p.session,
     message: p.message,
     primary: p.primary,
@@ -364,7 +380,17 @@ export async function runChange(
     );
     const developer = "developer-" + d.developer;
     const staff = (role: "developer" | "reviewer" | "tester", slot: string) =>
-      c.authorize(p.session, role, slot, p.call + "/" + slot);
+      c.authorize(
+        p.session,
+        role,
+        slot,
+        p.call + "/" + slot,
+        role === "developer"
+          ? (d.developerGB ?? 4)
+          : role === "tester"
+            ? (d.testerGB ?? 2)
+            : (d.reviewerGB ?? 2),
+      );
     if (d.action === "staff" || d.developer !== work.developer) {
       if (d.action === "correct") {
         assert(d.developer === work.developer + 1);
@@ -373,6 +399,11 @@ export async function runChange(
       staff("developer", developer);
       work.developer = d.developer;
     }
+    assert(
+      db.one("SELECT gb FROM workers WHERE id=?", c.worker(developer).id)
+        ?.gb === (d.developerGB ?? 4),
+      "Changing a live developer profile requires a new session",
+    );
     const attempt = c.attempt(p.session, p.call, developer);
     assert(attempt !== work.attempt);
     work.attempt = attempt;
@@ -394,13 +425,16 @@ export async function runChange(
       const worker = c.worker(slot),
         session = worker.id;
       let answer: string | undefined;
-      for (let n = 1; n <= 2; n++) {
+      let observation: string | undefined;
+      for (let n = 1; n <= (worker.role === "developer" ? 16 : 2); n++) {
         signal.throwIfAborted();
         const id = uid("msg");
         const prompt =
           "P2:" +
           JSON.stringify({
             action: "change",
+            recipe,
+            observation,
             tree: d.tree,
             edits,
             goal: p.objective + "\n" + d.reason,
@@ -424,11 +458,32 @@ export async function runChange(
           id,
         );
         const value = JSON.parse(result.text);
+        if (worker.role === "developer" && (value.run || value.observation)) {
+          assert(n % 2 === 0 && n < 16);
+          edits = value.edits;
+          observation = JSON.stringify({
+            previous: JSON.parse(answer!),
+            output: value.observation ?? value.result,
+            staged: edits.map((e) => e.path),
+          }).slice(-6000);
+          answer = undefined;
+          continue;
+        }
         if (!value.ask) {
           if (worker.role !== "developer") f.finish(session);
           return value;
         }
-        assert(worker.role !== "tester" && n === 1);
+        assert(worker.role !== "tester" && n % 2 === 1);
+        if (worker.role === "developer")
+          assert(
+            Number(
+              db.one(
+                "SELECT count(*) n FROM provider_queue WHERE task=? AND op='change'",
+                task,
+              )!.n,
+            ) < 17,
+            "Reserve final review under the existing 18-send cap",
+          );
         db.run(
           "INSERT INTO provider_queue VALUES(?,?,?,'change','queued',NULL,NULL,?)",
           id,
@@ -460,10 +515,10 @@ export async function runChange(
       staff("tester", "baseline");
       baseline = await run("baseline", []);
       assert(
-        baseline.typecheck === 0 &&
-          baseline.build === 0 &&
-          baseline.tests === 1,
-        "Failing baseline required",
+        [baseline.typecheck, baseline.build, baseline.tests].every(
+          (x) => x >= 0,
+        ),
+        "Baseline could not execute",
       );
     }
     const patch = await run(developer, work.edits);

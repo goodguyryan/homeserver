@@ -26,7 +26,7 @@ export type Turn = Required<
     | "generation"
     | "project"
   >
-> & { revision: string };
+> & { revision: string; enrollment?: string };
 type Role = "developer" | "tester" | "reviewer";
 type Brief = {
   sol: string;
@@ -102,10 +102,17 @@ export class NativeChange extends TaskState {
   }
   // The adapter validates the signed decision and resolves the actor from
   // the current primary tool call. Never accept an issuer from model JSON.
-  authorize(actor: string, role: Role, slot: string, call: string) {
+  authorize(
+    actor: string,
+    role: Role,
+    slot: string,
+    call: string,
+    gb: number = grant(role, "change:" + this.task).gb,
+  ) {
     this.open();
     assert(actor === this.turn.session && nonempty(call));
     this.brief("explore");
+    assert([2, 4].includes(gb));
     assert(
       ["developer", "tester", "reviewer"].includes(role) &&
         /^[a-z0-9-]{1,48}$/.test(slot),
@@ -130,7 +137,7 @@ export class NativeChange extends TaskState {
       role,
       JSON.stringify(model(role)),
       scope,
-      grant(role, scope).gb,
+      gb,
       hash(JSON.stringify([this.task, slot, role, call])),
       hash(JSON.stringify([this.task, call])),
     );

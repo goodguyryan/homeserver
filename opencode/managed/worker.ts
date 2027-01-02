@@ -11,7 +11,7 @@ assert(
     !existsSync("/var/run/secrets/kubernetes.io/serviceaccount/token"),
 );
 const session = new Session("/work", POD_UID, GENERATION, ROLE, "/cache");
-const timeout = setTimeout(() => process.exit(2), 120000);
+const timeout = setTimeout(() => process.exit(2), 270000);
 const server = createServer(async (req, res) => {
   try {
     assert(req.method === "POST" && req.url === "/v1/run");

@@ -8,6 +8,8 @@ import { basename, dirname, resolve } from "node:path";
 // is a regular blob in one pinned tree. Never dereference working tree paths.
 export type Snapshot = {
   repository: string;
+  branch?: string;
+  development?: true;
   revision: string;
   files: Record<string, string>;
   dirty: boolean;
@@ -23,7 +25,8 @@ export const safe = (path: string) =>
         p &&
         p.trim() === p &&
         !p.startsWith(".") &&
-        !/^(?:node_modules|vendor|dist|build|target|coverage|private|secrets?|credentials?|__proto__|con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(
+        p.toLowerCase() !== "build" &&
+        !/^(?:node_modules|vendor|dist|target|coverage|private|secrets?|credentials?|__proto__|con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(
           p,
         ),
     ) &&
@@ -37,6 +40,14 @@ export const clean = (s: string) =>
   !/[\0\uFFFD]|-----BEGIN [^-]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[a-zA-Z0-9_-]{12,}|(?:password|passwd|secret|credential|api[_-]?key|access[_-]?key|token|authorization)["']?\s*[:=]\s*["'\x60]?\S{4,}|:\/\/[^\s/:]+:[^\s/@]+@|[a-z0-9+/_=-]{48,}/i.test(
     s,
   );
+// Explicitly enrolled source may contain hashes, code that handles authentication,
+// and lock integrity records. Reject credential literals and non-text bytes.
+// Enrollment still requires independent source review. Never infer consent from this filter.
+export function shareable(text: string) {
+  return !/[\0\uFFFD]|-----BEGIN [^-]*PRIVATE KEY|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[a-zA-Z0-9_-]{12,}|:\/\/[^\s/:]+:[^\s/@]+@|(?:password|passwd|secret|credential|api[_-]?key|access[_-]?key|token|authorization)["']?\s*[:=]\s*["'\x60](?:Bearer\s+)?[a-zA-Z0-9+/_=-]{12,}["'\x60]/i.test(
+    text,
+  );
+}
 export function digest(s: Snapshot) {
   assert(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(s.revision));
   assert(/^[^./\\:\p{Cc}][^/\\:\p{Cc}]{0,119}$/u.test(s.repository));
@@ -47,16 +58,21 @@ export function digest(s: Snapshot) {
   );
   const entries = Object.entries(s.files);
   assert(
-    entries.length > 0 && entries.length <= 512,
+    entries.length > 0 && entries.length <= (s.development ? 2048 : 512),
     "No eligible source or over 512 files",
   );
   for (const [path, code] of entries)
     assert(
-      safe(path) && typeof code === "string" && clean(code),
+      safe(path) &&
+        typeof code === "string" &&
+        (s.development ? shareable(code) : clean(code)),
       "Ineligible source",
     );
   const bytes = JSON.stringify(s.files);
-  assert(Buffer.byteLength(bytes) <= 288 * 1024, "Snapshot exceeds 288 KiB");
+  assert(
+    Buffer.byteLength(bytes) <= (s.development ? 4 * 1024 * 1024 : 288 * 1024),
+    "Snapshot exceeds 288 KiB",
+  );
   return createHash("sha256").update(bytes).digest("hex");
 }
 function git(directory: string, ...args: string[]) {
@@ -89,13 +105,24 @@ function git(directory: string, ...args: string[]) {
     },
   );
 }
-export function head(directory: string) {
-  return git(directory, "rev-parse", "--verify", "HEAD^{commit}").trim();
+export function ref(branch?: string) {
+  if (branch === undefined) return "HEAD";
+  assert(/^candidate-[a-z0-9-]{1,60}$/.test(branch));
+  return "refs/heads/" + branch;
+}
+export function head(directory: string, branch?: string) {
+  return git(
+    directory,
+    "rev-parse",
+    "--verify",
+    ref(branch) + "^{commit}",
+  ).trim();
 }
 export function snapshot(
   root: string,
   directory: string,
   purpose: "investigate" | "develop" = "investigate",
+  branch?: string,
 ) {
   const dir = realpathSync.native(directory);
   assert(
@@ -113,7 +140,8 @@ export function snapshot(
     realpathSync.native(git(dir, "rev-parse", "--absolute-git-dir").trim()) ===
       resolve(dir, ".git"),
   );
-  const revision = head(dir),
+  assert(!branch || purpose === "develop");
+  const revision = head(dir, branch),
     files: Record<string, string> = Object.create(null);
   const rows = git(dir, "ls-tree", "-rlz", revision)
     .split("\0")
@@ -129,31 +157,32 @@ export function snapshot(
     const [, oid, length, path] = match;
     if (
       purpose === "develop" &&
-      (path === "package-lock.json" ||
+      (/(^|\/)package-lock\.json$/.test(path) ||
         Number(length) > 288 * 1024 ||
-        Object.keys(files).length >= 512)
+        Object.keys(files).length >= 2048)
     ) {
       omitted++;
       continue;
     }
     assert(Number(length) <= 288 * 1024, "Oversize source");
     const code = git(dir, "cat-file", "blob", oid);
-    if (!clean(code)) {
+    if (!(purpose === "develop" ? shareable(code) : clean(code))) {
       omitted++;
       continue;
     }
     if (purpose === "develop") {
       const cost = Buffer.byteLength(JSON.stringify([path, code])) + 1;
-      if (size + cost + 2 > 288 * 1024) {
+      if (size + cost + 2 > 4 * 1024 * 1024) {
         omitted++;
         continue;
       }
       size += cost;
     } else size += Number(length);
-    assert(
-      size <= 288 * 1024 && Object.keys(files).length < 512,
-      "Oversize project",
-    );
+    if (purpose !== "develop")
+      assert(
+        size <= 288 * 1024 && Object.keys(files).length < 512,
+        "Oversize project",
+      );
     files[path] = code;
   }
   const dirty = !!git(
@@ -164,8 +193,17 @@ export function snapshot(
     "--untracked-files=normal",
     "--ignore-submodules=all",
   );
-  const tree = { repository: basename(dir), revision, files, dirty, omitted };
+  const tree: Snapshot = {
+    ...(purpose === "develop"
+      ? { development: true, ...(branch ? { branch } : {}) }
+      : {}),
+    repository: basename(dir),
+    revision,
+    files,
+    dirty,
+    omitted,
+  };
   digest(tree);
-  assert(head(dir) === revision, "HEAD moved during snapshot");
+  assert(head(dir, branch) === revision, "HEAD moved during snapshot");
   return tree;
 }
