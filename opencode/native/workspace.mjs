@@ -3,18 +3,23 @@ import { createHmac, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
+  statSync,
+  realpathSync,
   readFileSync,
   writeFileSync,
   renameSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { snapshot, head, digest } from "../managed/dist/snapshot.js";
 import { investigationPlugin } from "./plugin.mjs";
 
 // This is intent judgment. A model cannot turn a chat classification into
 // a tool grant. Mixed or unrecognized repository requests require planning.
 export function intent(text, evidence, development = false) {
-  const s = text.trim().toLowerCase();
+  const s = text
+    .trim()
+    .toLowerCase()
+    .replace(/^start from (?:candidate-[a-z0-9-]{1,60}|head)[:,. ]+/, "");
   // A classification may start exploration. It never grants a developer or a Git ref.
   if (development) {
     if (
@@ -32,9 +37,12 @@ export function intent(text, evidence, development = false) {
       return intent(text, evidence) === "refuse"
         ? "plan"
         : intent(text, evidence);
-    const request = s.replace(/^(?:(?:can|could|would) you )?(?:please )?/, "");
+    const request = s.replace(
+      /^(?:(?:(?:can|could|would|will) you |i(?:'d like you to| want you to| need you to) ))?(?:please )?/,
+      "",
+    );
     if (
-      /^(?:fix|change|add|remove|implement|refactor|update|revise|edit|patch|correct)\b/.test(
+      /^(?:fix|change|add|remove|implement|refactor|update|revise|edit|patch|correct|support|improve|write|make|create|extend|optimize|allow|handle|prevent|replace|introduce|rename|build|ensure|simplify|modify|adjust|include|enable|repair|address)\b/.test(
         request,
       )
     ) {
@@ -170,6 +178,33 @@ export function checkBrief(reports, { brief, citations, disagreements }) {
   };
 }
 
+export function approval(root, state, directory, workspace) {
+  const project = basename(directory);
+  if (
+    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(project) ||
+    join(root, project) !== directory
+  )
+    return;
+  const file = join(state, "access", project + ".json");
+  if (!existsSync(file)) return;
+  assert(realpathSync.native(file) === file);
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  const git = join(directory, ".git");
+  assert(
+    realpathSync.native(directory) === directory &&
+      realpathSync.native(git) === git,
+  );
+  const stat = statSync(git, { bigint: true });
+  assert(
+    stat.isDirectory() &&
+      data.identity === stat.dev + ":" + stat.ino &&
+      data.workspace === workspace &&
+      data.project === project &&
+      /^[a-f0-9-]{36}$/.test(data.enrollment),
+    "Stale enrollment",
+  );
+  return data.enrollment;
+}
 export function workspacePlugin(config, fixture) {
   const { root, state, workspace, secret } = config;
   return {
@@ -188,14 +223,15 @@ export function workspacePlugin(config, fixture) {
       };
       const sign = (payload) =>
         createHmac("sha256", secret).update(payload).digest("hex");
-      const development =
-        directory === join(root, "import-audit") &&
-        (fixture?.development === true ||
-          (!fixture &&
-            config.version &&
-            existsSync(join(state, "import-audit.head"))));
+      const current = () =>
+        config.version
+          ? approval(root, state, directory, workspace)
+          : undefined;
+      const enrollment = current();
+      const development = !!enrollment;
       const host = {
         development,
+        enrollment,
         async build(tree) {
           assert(this.development);
           const { buildTree } = await import("../managed/dist/buildTree.js");
@@ -222,9 +258,40 @@ export function workspacePlugin(config, fixture) {
           intent(text, evidence, development || fixture?.development === true),
         indexReports,
         checkBrief,
-        open: () =>
-          snapshot(root, directory, development ? "develop" : "investigate"),
-        head: () => head(directory),
+        open: (id, text = "") => {
+          assert(current() === enrollment);
+          let branch;
+          if (development && id) {
+            if (existsSync(key(id))) {
+              const { payload, signature } = JSON.parse(
+                readFileSync(key(id), "utf8"),
+              );
+              assert(sign(payload) === signature);
+              const previous = JSON.parse(payload);
+              if (
+                previous.directory === directory &&
+                previous.enrollment === enrollment
+              )
+                branch = previous.branch;
+            }
+            const start =
+              /^start from (candidate-[a-z0-9-]{1,60}|HEAD)[:,. ]+(.+)$/i.exec(
+                text,
+              );
+            if (start)
+              branch = start[1].toUpperCase() === "HEAD" ? undefined : start[1];
+          }
+          return snapshot(
+            root,
+            directory,
+            development ? "develop" : "investigate",
+            branch,
+          );
+        },
+        head: (tree) => {
+          assert(current() === enrollment);
+          return head(directory, tree?.branch);
+        },
         digest,
         load(id, tree) {
           if (!existsSync(key(id))) return;
@@ -235,6 +302,8 @@ export function workspacePlugin(config, fixture) {
           const record = JSON.parse(payload);
           if (
             record.id === id &&
+            record.enrollment === enrollment &&
+            record.branch === tree.branch &&
             record.directory === directory &&
             record.revision === tree.revision &&
             record.base === digest(tree)
@@ -244,6 +313,8 @@ export function workspacePlugin(config, fixture) {
         save(id, tree, record) {
           const payload = JSON.stringify({
             id,
+            enrollment,
+            branch: tree.branch,
             directory,
             revision: tree.revision,
             base: digest(tree),
