@@ -213,7 +213,7 @@ export class Kubernetes implements Cluster {
       body: JSON.stringify(a),
       redirect: "error",
       signal: AbortSignal.timeout(
-        a.binding.generation.startsWith("c-") ? 55000 : 12000,
+        a.binding.generation.startsWith("c-") ? 140000 : 12000,
       ),
     });
     assert.equal(response.status, 200, "worker refusal");

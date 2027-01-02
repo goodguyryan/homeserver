@@ -1,0 +1,1 @@
+Optional dependency sets go in one directory per project. Include only reviewed package.json and package-lock.json with public registry dependencies. The image installs the lock without scripts or optional packages. Workers have no registry access.

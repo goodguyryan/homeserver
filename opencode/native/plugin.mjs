@@ -78,6 +78,8 @@ export function checkFeedback({ brief, disagreements, citations }, required) {
 }
 function validate(args) {
   const input = JSON.parse(args);
+  assert([2, 4].includes(input.explorerGB ?? 2));
+  delete input.explorerGB;
   assert.deepEqual(Object.keys(input), ["questions"]);
   const { questions: q } = input;
   assert(
@@ -112,7 +114,7 @@ export function investigationPlugin(
         resolve(s.location.directory) === resolve(directory) && !s.parentID;
       const active = async (id, t) => {
         t.stop?.signal.throwIfAborted();
-        if (host) assert(host.head() === t.tree.revision);
+        if (host) assert(host.head(t.tree) === t.tree.revision);
         const s = await session.get({ sessionID: id });
         assert(
           same(s) &&
@@ -240,6 +242,7 @@ export function investigationPlugin(
           const [primary, variant] = t.model.split("@");
           if (t.change && host.development && !t.stage) {
             t.questions = input.questions.map(assignment);
+
             t.failure =
               "Cannot build this committed project. Check required files, unsupported paths and dependency lock.";
             try {
@@ -257,6 +260,8 @@ export function investigationPlugin(
           }
           const plan = {
             project: t.tree?.repository ?? project,
+            enrollment: host?.enrollment,
+            explorerGB: t.explorerGB,
             ...(t.lease ? { generation: t.lease.generation } : {}),
             ...(host
               ? { workspace: host.workspace, tree: t.tree, issued: Date.now() }
@@ -304,6 +309,7 @@ export function investigationPlugin(
                   ...plan,
                   change: plan.change?.action,
                   objective: undefined,
+                  enrollment: undefined,
                   tree: undefined,
                   revision: t.tree.revision,
                   dirty: t.tree.dirty,
@@ -399,7 +405,7 @@ export function investigationPlugin(
               assert(
                 t.lease.current() &&
                   turns.get(id) === t &&
-                  host.head() === t.tree.revision,
+                  host.head(t.tree) === t.tree.revision,
               );
             });
             t.state = "brief";
@@ -568,6 +574,9 @@ export function investigationPlugin(
                   type: "string",
                   enum: ["staff", "correct", "accept", "reject", "keep"],
                 },
+                developerGB: { type: "integer", enum: [2, 4] },
+                testerGB: { type: "integer", enum: [2, 4] },
+                reviewerGB: { type: "integer", enum: [2, 4] },
                 developer: { type: "integer", minimum: 1, maximum: 3 },
                 order: {
                   type: "string",
@@ -586,6 +595,9 @@ export function investigationPlugin(
           input: {
             type: "object",
             properties: {
+              ...(host?.development
+                ? { explorerGB: { type: "integer", enum: [2, 4] } }
+                : {}),
               questions: host
                 ? {
                     ...questions,
@@ -637,7 +649,7 @@ export function investigationPlugin(
           t.failure =
             "Open a trusted Git project root with committed, eligible text files within the snapshot limit.";
           try {
-            t.tree = host.open();
+            t.tree = host.open(e.sessionID, s);
             t.saved = host.load(e.sessionID, t.tree);
             t.state = host.intent(s, t.saved?.result);
             t.failure = undefined;
@@ -655,8 +667,14 @@ export function investigationPlugin(
                     )),
               );
               t.change = true;
-              t.objective = s;
-              if (host.development && /^(?:please )?revise\b/i.test(s)) {
+              t.objective = s.replace(
+                /^start from (?:candidate-[a-z0-9-]{1,60}|head)[:,. ]+/i,
+                "",
+              );
+              if (
+                host.development &&
+                /^(?:please )?revise\b/i.test(t.objective)
+              ) {
                 const prior = t.saved?.accepted;
                 assert(prior, "Revisions require a prior accepted candidate");
                 t.revises = { task: prior.task, digest: prior.digest };
@@ -739,7 +757,7 @@ export function investigationPlugin(
               text:
                 "Call change exactly once without prose. Current stage " +
                 t.stage +
-                ". In staff choose developer 1 and a verification order. For a decision examine Sol's brief, address disagreements and accept only two passes, correct with specific instructions, or reject. Each developer may correct twice, then increment developer up to 3. Keep requires action keep. Supply a reason and all fields for every action. Never edit directly.",
+                ". In staff choose developer 1 and a verification order. Choose 2 or 4 GB per role, keeping the same developer size on corrections. For a decision examine Sol's brief, address disagreements and accept only two passes, correct with specific instructions, or reject. Each developer may correct twice, then increment developer up to 3. Keep requires action keep. Supply a reason and all fields for every action. Never edit directly.",
             });
           if (t.state === "plan" && t.saved?.result && !t.stage)
             e.system.push({
@@ -809,7 +827,7 @@ export function investigationPlugin(
                 fingerprint(s.model) === fingerprint(e.model) &&
                 !b.tools.length,
             );
-            if (t) assert(host.head() === t.tree.revision);
+            if (t) assert(host.head(t.tree) === t.tree.revision);
             else host.open();
           } else if (e.agent === "sol") {
             assert(
@@ -984,7 +1002,12 @@ export function investigationPlugin(
             (args) => {
               if (t.stage) {
                 const decision = JSON.parse(args);
-                assert.deepEqual(Object.keys(decision).sort(), [
+                const fields = { ...decision };
+                for (const k of ["developerGB", "testerGB", "reviewerGB"]) {
+                  assert([2, 4].includes(fields[k] ?? 2));
+                  delete fields[k];
+                }
+                assert.deepEqual(Object.keys(fields).sort(), [
                   "action",
                   "developer",
                   "order",
@@ -1010,6 +1033,7 @@ export function investigationPlugin(
                 return decision;
               }
               const questions = validate(args);
+              if (host?.development) t.explorerGB = JSON.parse(args).explorerGB;
               if (host) questions.forEach(assignment);
               return questions;
             },

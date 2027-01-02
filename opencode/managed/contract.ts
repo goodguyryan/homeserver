@@ -42,7 +42,7 @@ export type Receipt = {
   output: string;
   text: string;
 };
-export const limit = 768 * 1024;
+export const limit = 20 * 1024 * 1024;
 export async function body(req: IncomingMessage, max = limit) {
   const chunks: Buffer[] = [];
   let size = 0;

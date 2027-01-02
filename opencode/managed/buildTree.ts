@@ -1,4 +1,4 @@
-// Offline development boundary. Never execute a project on the native host.
+// Committed development inputs. Never execute a project on the native host.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -10,7 +10,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, basename, resolve } from "node:path";
-import { clean, safe, head, digest, type Snapshot } from "./snapshot.js";
+import {
+  shareable,
+  ref,
+  safe,
+  head,
+  digest,
+  type Snapshot,
+} from "./snapshot.js";
 import { createHash } from "node:crypto";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -21,7 +28,10 @@ export type Edit = {
   before: string | null;
   after: string | null;
 };
-const required = ["package.json", "package-lock.json", "tsconfig.json"];
+const protectedFile = (path: string) =>
+  /(^|\/)(package(?:-lock)?\.json|tsconfig\.json|Dockerfile|\.gitignore|\.gitattributes|\.dockerignore)$/.test(
+    path,
+  );
 function run(repo: string, args: string[], input?: string, index?: string) {
   return execFileSync(
     "git",
@@ -64,7 +74,11 @@ function run(repo: string, args: string[], input?: string, index?: string) {
 }
 function eligible(path: string) {
   return (
-    safe(path) &&
+    (safe(path) ||
+      (/(^|\/)(?:Dockerfile|LICENSE|Makefile|\.gitignore|\.gitattributes|\.dockerignore|[\w-]+\.(?:ps1|patch))$/i.test(
+        path,
+      ) &&
+        safe(path.replace(/[^/]+$/, "input.txt")))) &&
     /^[a-zA-Z0-9_./ -]+$/.test(path) &&
     !path.split("/").some((p) => p.endsWith("."))
   );
@@ -84,14 +98,8 @@ export function complete(base: string, files: Files): BuildTree {
       "Unsupported or conflicting build path: " + path,
     );
     names.add(folded);
-    // Permit only the standard npm integrity field in the lockfile. Keep the
-    // original bytes for the build and never include the lock in model context.
-    const filtered =
-      path === "package-lock.json"
-        ? content.replace(/"integrity"\s*:\s*"sha512-[A-Za-z0-9+/]{86}=="/g, "")
-        : content;
     assert(
-      clean(filtered) &&
+      shareable(content) &&
         Buffer.from(content).toString() === content &&
         Buffer.byteLength(content) <= 1024 * 1024,
       "Ineligible build input: " + path,
@@ -106,11 +114,18 @@ export function complete(base: string, files: Files): BuildTree {
       assert(!names.has(parts.join("/")), "Conflicting build paths");
     }
   }
-  for (const p of required)
-    assert(
-      names.has(p) && Object.hasOwn(files, p),
-      "Missing build input: " + p,
-    );
+  assert(entries.length);
+  for (const [path, content] of entries) {
+    if (!/(^|\/)package\.json$/.test(path)) continue;
+    const pkg = JSON.parse(content);
+    const lock = path.replace(/package\.json$/, "package-lock.json");
+    if (
+      Object.keys(pkg.dependencies ?? {}).length ||
+      (pkg.devDependencies &&
+        Object.hasOwn(files, path.replace(/package\.json$/, "tsconfig.json")))
+    )
+      assert(Object.hasOwn(files, lock), "Missing build input: " + lock);
+  }
   return {
     base,
     files: Object.fromEntries(entries),
@@ -130,7 +145,7 @@ export function buildTree(repo: string, source: Snapshot) {
     realpathSync.native(run(repo, ["rev-parse", "--absolute-git-dir"]).trim()),
     resolve(realpathSync.native(repo), ".git"),
   );
-  assert(head(repo) === base, "Stale base");
+  assert(head(repo, source.branch) === base, "Stale base");
   assert(
     realpathSync.native(run(repo, ["rev-parse", "--show-toplevel"]).trim()) ===
       realpathSync.native(repo),
@@ -155,7 +170,7 @@ export function buildTree(repo: string, source: Snapshot) {
     files[path] = content;
   }
   assert(Object.keys(source.files).every((p) => Object.hasOwn(files, p)));
-  assert.equal(head(repo), base);
+  assert.equal(head(repo, source.branch), base);
   return complete(base, files);
 }
 
@@ -166,7 +181,7 @@ export function integrate(tree: BuildTree, edits: Edit[]) {
     seen = new Set<string>();
   for (const { path, before, after } of edits) {
     assert(
-      eligible(path) && !seen.has(path) && !required.includes(path),
+      eligible(path) && !seen.has(path) && !protectedFile(path),
       "Invalid edit",
     );
     seen.add(path);
@@ -230,7 +245,9 @@ export function keepLocal(
     authorize();
     git(
       ["update-ref", "--stdin"],
-      "start\nverify HEAD " +
+      "start\nverify " +
+        ref(source.branch) +
+        " " +
         tree.base +
         "\ncreate refs/heads/" +
         branch +

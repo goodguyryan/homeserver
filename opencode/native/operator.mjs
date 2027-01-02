@@ -1,3 +1,4 @@
+import { enrollment } from "./enrollment.mjs";
 // Print a reviewable script for the existing private admin SSH connection.
 // No secrets are generated here. Workspace credentials stay in the cluster.
 import assert from "node:assert/strict";
@@ -23,8 +24,8 @@ assert(
     "status",
     "guard",
     "drain",
-    "project",
-    "disable",
+    "enroll",
+    "revoke",
   ].includes(mode) && /^[a-f0-9]{40}$/.test(rev),
 );
 const read = (name) =>
@@ -37,7 +38,7 @@ let preflight = execFileSync(
   { encoding: "utf8" },
 )
   .split("report() {")[0]
-  .replace("Phase 4A", "Phase 4C");
+  .replace("Phase 4A", "Phase 4D");
 const manifest = (name) =>
   mode === "drain"
     ? execFileSync("git", ["show", rev + ":k8s/apps/" + name], {
@@ -54,7 +55,7 @@ if (mode === "drain") {
     managed[0],
   );
 }
-const rollout = ["guard", "drain", "refresh", "project", "disable"].includes(
+const rollout = ["guard", "drain", "refresh", "enroll", "revoke"].includes(
   mode,
 );
 if (rollout || mode === "status") {
@@ -93,7 +94,7 @@ report() {
  k exec -i deploy/scripted-controller -- node --input-type=module - <<'NODE'
 import {Store} from "./dist/control.js";
 const db=new Store("/state/tasks.db");
-for(const row of db.all("SELECT n.task,n.project,n.primary_model,n.session,n.message,t.base,t.state,json_extract(n.plan,'$.tree.revision') revision FROM native_turn n JOIN tasks t USING(task) WHERE n.project IN ('retry','ms','import-audit') ORDER BY n.rowid DESC LIMIT 5")){
+for(const row of db.all("SELECT n.task,n.project,n.primary_model,n.session,n.message,t.base,t.state,json_extract(n.plan,'$.tree.revision') revision FROM native_turn n JOIN tasks t USING(task) ORDER BY n.rowid DESC LIMIT 5")){
  console.log("RUN",JSON.stringify(row));
  console.log("LEASES",JSON.stringify(db.all("SELECT uid,session,node,gb,phase,released,terminal FROM leases WHERE task=?",row.task)));
  console.log("FLASH",JSON.stringify(db.all("SELECT outcome,usage IS NOT NULL as observed FROM liability WHERE run=?",row.task)));
@@ -101,14 +102,17 @@ for(const row of db.all("SELECT n.task,n.project,n.primary_model,n.session,n.mes
 }
 console.log("ALLOCATED",db.one("SELECT coalesce(sum(gb),0) gb FROM leases WHERE phase NOT IN ('queued','released')").gb);
 if(db.one("SELECT 1 FROM sqlite_master WHERE name='change_ticket'")){
- console.log("ACCESS",db.all("SELECT project,revision,expires FROM native_change_access"));
+ if(db.one("SELECT 1 FROM sqlite_master WHERE name='native_enrollment'"))
+ console.log("ACCESS",db.all("SELECT workspace,project FROM native_enrollment"));
  console.log("CHANGES",db.all("SELECT task,state,digest,attempt FROM change_ticket JOIN tasks USING(task) ORDER BY tasks.rowid DESC LIMIT 5"));
 }
 NODE
  w get pods -o custom-columns='POD:.metadata.name,UID:.metadata.uid'
  w get quota worker-pool
 }`);
-if (["demo", "install", "refresh", "guard", "project"].includes(mode)) {
+if (
+  ["demo", "install", "refresh", "guard", "enroll", "revoke"].includes(mode)
+) {
   const projects = {};
   if (mode === "demo") {
     for (const [name, paths] of Object.entries({
@@ -146,12 +150,10 @@ if (["demo", "install", "refresh", "guard", "project"].includes(mode)) {
     ),
   };
   const python = (
-    mode === "guard" || mode === "project"
+    mode === "guard" || mode === "enroll" || mode === "revoke"
       ? read("verify_release.py") +
         "\n" +
-        (mode === "guard"
-          ? read("guard.py")
-          : read("project.py") + "\n" + read("reload.py"))
+        (mode === "guard" ? read("guard.py") : "")
       : mode === "refresh"
         ? read("refresh.py") + "\n" + read("reload.py")
         : read("install.py")
@@ -166,9 +168,15 @@ k exec deploy/scripted-controller -- node --input-type=module -e '
  const db=new Store("/state/tasks.db");
  if(!db.one("SELECT 1 FROM switch WHERE enabled=1") || db.one("SELECT 1 FROM leases WHERE released IS NULL") || db.one("SELECT 1 FROM development WHERE state IN (\\x27running\\x27,\\x27queued\\x27)") || db.one("SELECT 1 FROM native_runs JOIN tasks USING(task) WHERE state=\\x27open\\x27") || db.one("SELECT 1 FROM provider_queue WHERE state IN (\\x27queued\\x27,\\x27sending\\x27)"))process.exit(1);
 '`);
-  if (mode === "project") {
-    console.log(`k exec deploy/scripted-controller -- node --input-type=module -e 'import {sampleProject} from "./dist/importAudit.js";console.log(JSON.stringify(sampleProject("/cache")))' | k exec -i opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(python))}")))'
-revision=$(k exec opencode-0 -- git -C /home/opencode/investigations/import-audit rev-parse HEAD)`);
+  if (mode === "enroll" || mode === "revoke") {
+    assert(process.argv[4], "Supply the reviewed enrollment file");
+    await enrollment(
+      mode,
+      process.argv[4],
+      python,
+      read("reload.py"),
+      read("drain.mjs"),
+    );
   } else if (mode === "guard") {
     const scripts = {
       "opencode/guard/probe.mjs": read("../guard/probe.mjs"),
@@ -197,25 +205,6 @@ k exec deploy/scripted-controller -- node --input-type=module -e '
  if(!db.one("SELECT 1 FROM switch WHERE enabled=1") || db.one("SELECT 1 FROM leases WHERE released IS NULL") || db.one("SELECT 1 FROM development WHERE state IN (\\x27running\\x27,\\x27queued\\x27)"))process.exit(1);
  console.log(JSON.stringify(enableWorkspace(db)));
 ' | k exec -i opencode-0 -- python3 -u -c 'import base64,gzip;exec(gzip.decompress(base64.b64decode("${encode(gzipSync(python))}")))'`);
-}
-if (mode === "project" || mode === "disable") {
-  console.log(`k exec -i deploy/scripted-controller -- node --input-type=module - "${mode === "project" ? "$revision" : ""}" <<'NODE'
-${read("drain.mjs")}
-const db=new DatabaseSync("/state/tasks.db");
-const revision=process.argv[2];
-const expiry=Date.now()+3600000;
-drained(db,false,()=>{
-  db.exec("DELETE FROM native_change_access WHERE project='import-audit'");
-  ${
-    mode === "project"
-      ? `assert(/^[0-9a-f]{40}$/.test(revision));
-  db.prepare("INSERT INTO native_change_access VALUES('import-audit',?,?)").run(revision,expiry);`
-      : ""
-  }
-});
-console.log("DEVELOPMENT",db.prepare("SELECT project,revision,expires FROM native_change_access").all());
-db.close();
-NODE`);
 }
 if (mode === "revise") {
   console.log(`k exec -i opencode-0 -- python3 - <<'PY'

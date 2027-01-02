@@ -20,6 +20,8 @@ import { sample, checkQuestions, type Report } from "./explorer.js";
 import { runChange, type ChangeOrder, changeSchema } from "./changeRun.js";
 
 export type Plan = {
+  enrollment?: string;
+  explorerGB?: number;
   keep?: { task: string; digest: string };
   objective?: string;
   revises?: { task: string; digest: string };
@@ -41,7 +43,7 @@ const mac = (key: string, data: string) =>
   createHmac("sha256", key).update(data).digest("hex");
 export function schema(db: Store) {
   db.db
-    .exec(`CREATE TABLE IF NOT EXISTS native_change_access(project TEXT PRIMARY KEY,revision TEXT,expires INTEGER);
+    .exec(`CREATE TABLE IF NOT EXISTS native_enrollment(workspace TEXT REFERENCES native_workspace(id),project TEXT,enrollment TEXT UNIQUE,recipe TEXT NOT NULL,PRIMARY KEY(workspace,project));
  CREATE TABLE IF NOT EXISTS change_ticket(task TEXT PRIMARY KEY, plan TEXT, signature TEXT, attempt TEXT);
  CREATE TABLE IF NOT EXISTS native_sample(id TEXT PRIMARY KEY,port INTEGER,secret TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS native_plan(task TEXT PRIMARY KEY,project TEXT REFERENCES native_sample(id),primary_model TEXT,plan TEXT,signature TEXT,UNIQUE(project,primary_model),UNIQUE(project,plan));
@@ -90,16 +92,27 @@ export function verify(db: Store, p: Plan, signature: string, admit = false) {
   );
   if (p.keep) assert(p.questions.length === 0 && !p.change && !p.objective);
   else checkQuestions(p.questions);
-  if (p.keep || p.change || p.objective !== undefined) {
+  assert([2, 4].includes(p.explorerGB ?? 2));
+  if (
+    p.keep ||
+    p.change ||
+    p.objective !== undefined ||
+    p.tree?.development ||
+    p.enrollment !== undefined
+  ) {
     assert(
-      p.workspace && p.generation && p.tree && p.project === "import-audit",
+      p.workspace &&
+        p.generation &&
+        p.tree?.development &&
+        p.enrollment &&
+        /^[a-f0-9-]{36}$/.test(p.enrollment),
     );
     assert(
       db.one(
-        "SELECT 1 FROM native_change_access WHERE project=? AND revision=? AND expires>?",
+        "SELECT 1 FROM native_enrollment WHERE workspace=? AND project=? AND enrollment=?",
+        p.workspace,
         p.project,
-        p.tree.revision,
-        Date.now(),
+        p.enrollment,
       ),
       "Development is not enabled for this commit",
     );
@@ -155,9 +168,9 @@ export function verify(db: Store, p: Plan, signature: string, admit = false) {
 // Re-check the signed primary tool call at lease admission and before every send.
 export function nativeGrant(db: Store, session: string) {
   const r = db.one(
-    `SELECT n.*,w.slot,w.model,w.grant_id,w.scope,t.base,t.effort,a.policy
+    `SELECT n.*,w.gb,w.slot,w.model,w.grant_id,w.scope,t.base,t.effort,a.policy
  FROM native_runs n JOIN workers w ON w.task=n.task JOIN tasks t ON t.task=n.task
- JOIN allowances a ON a.id=n.task WHERE w.id=? AND w.state='ready' AND w.role='flash' AND w.gb=2 AND t.state='open'
+ JOIN allowances a ON a.id=n.task WHERE w.id=? AND w.state='ready' AND w.role='flash' AND t.state='open'
  AND a.cancelled=0 AND EXISTS(SELECT 1 FROM switch WHERE enabled=1) AND EXISTS(SELECT 1 FROM inference_policy WHERE state='owner')`,
     session,
   );
@@ -167,7 +180,8 @@ export function nativeGrant(db: Store, session: string) {
     policy = JSON.parse(String(r.policy));
   const scope = hash(String(r.plan));
   assert(
-    r.base === p.base &&
+    r.gb === (p.explorerGB ?? 2) &&
+      r.base === p.base &&
       r.primary_model === p.primary &&
       r.model === JSON.stringify(model("flash")) &&
       r.scope === "native:" + scope &&
@@ -376,12 +390,13 @@ export async function investigate(
           session = uid("ses"),
           grant = hash(JSON.stringify([scope, session, question]));
         db.run(
-          "INSERT INTO workers VALUES(?,?,?,'flash',?,?,2,?,?, 'ready')",
+          "INSERT INTO workers VALUES(?,?,?,'flash',?,?,?,?,?, 'ready')",
           task,
           slot,
           session,
           JSON.stringify(model("flash")),
           "native:" + scope,
+          p.explorerGB ?? 2,
           grant,
           hash(signature + slot),
         );
@@ -535,7 +550,7 @@ export function nativeServer(
       assert(req.url === "/investigate");
       const { plan, signature } = await body(
         req,
-        cache ? 720 * 1024 : 320 * 1024,
+        cache ? 20 * 1024 * 1024 : 320 * 1024,
       );
       if (plan.change || plan.keep || plan.objective !== undefined)
         assert(cache && !stockFixture && plan.workspace && plan.generation);
@@ -582,6 +597,7 @@ export function nativeServer(
           { ...prior, message: plan.message },
           {
             workspace: plan.workspace,
+            enrollment: plan.enrollment,
             session: plan.session,
             message: plan.message,
             primary: plan.primary,
@@ -604,7 +620,7 @@ export function nativeServer(
         ? await (async () => {
             assert(owner && live.has(owner));
             const result = JSON.stringify(
-              await runChange(f, spend, plan, signature, signal, cache!),
+              await runChange(f, spend, plan, signature, signal),
             );
             return {
               result,

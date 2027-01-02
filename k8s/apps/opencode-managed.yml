@@ -118,7 +118,7 @@ spec:
         variables.s.volumes[0].emptyDir.sizeLimit == '64Mi'
       message: Only the managed dispatcher and disposable template are permitted
     - expression: >-
-        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8' &&
+        variables.c.image == 'ghcr.io/goodguyryan/homeserver-opencode@sha256:3cb0242cb86e4c32b2a765b2ce325335c073a7ccfe2093b677e75df9b236cbd7' &&
         variables.c.command == ['/isolate','node','dist/worker.js'] &&
         !has(variables.c.args) && !has(variables.c.lifecycle) &&
         !has(variables.c.ports) && !has(variables.c.volumeDevices) &&
@@ -139,7 +139,7 @@ spec:
     - expression: >-
         variables.c.resources.requests == variables.c.resources.limits &&
         variables.c.resources.requests.size() == 3 &&
-        variables.c.resources.requests['memory'] == (variables.c.env[2].value == 'developer' ? '4G' : '2G') &&
+        variables.c.resources.requests['memory'] in ['2G','4G'] &&
         variables.c.resources.requests['cpu'] in ['250m','500m','1'] &&
         variables.c.resources.requests['ephemeral-storage'] in ['128Mi','256Mi','512Mi']
       message: Invalid worker profile
@@ -264,7 +264,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: controller
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:3cb0242cb86e4c32b2a765b2ce325335c073a7ccfe2093b677e75df9b236cbd7
           command: ["node","dist/controller.js"]
           securityContext:
             readOnlyRootFilesystem: true
@@ -273,7 +273,7 @@ spec:
               drop: [ALL]
           env:
             - name: WORKER_IMAGE
-              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8
+              value: ghcr.io/goodguyryan/homeserver-opencode@sha256:3cb0242cb86e4c32b2a765b2ce325335c073a7ccfe2093b677e75df9b236cbd7
             - name: OPENCODE_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -371,7 +371,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       initContainers:
         - name: install
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:3cb0242cb86e4c32b2a765b2ce325335c073a7ccfe2093b677e75df9b236cbd7
           command: ["node","dist/provider-main.js","install"]
           securityContext: &locked
             readOnlyRootFilesystem: true
@@ -409,7 +409,7 @@ spec:
             - {name: account, mountPath: /home/opencode}
             - {name: temp, mountPath: /tmp}
         - name: sender
-          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:d0858d299ffea116d36e54eb572bb46a0d0ad31b374142aee748ac49bfb028d8
+          image: ghcr.io/goodguyryan/homeserver-opencode@sha256:3cb0242cb86e4c32b2a765b2ce325335c073a7ccfe2093b677e75df9b236cbd7
           command: ["node","dist/provider-main.js","serve"]
           securityContext: *locked
           resources:

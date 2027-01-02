@@ -56,7 +56,7 @@ spec:
     - expression: >-
         variables.c.resources.requests == variables.c.resources.limits &&
         variables.c.resources.requests.size() == 3 &&
-        variables.c.resources.requests['memory'] == (variables.c.env[2].value == 'developer' ? '4G' : '2G') &&
+        variables.c.resources.requests['memory'] in ['2G','4G'] &&
         variables.c.resources.requests['cpu'] in ['250m','500m','1'] &&
         variables.c.resources.requests['ephemeral-storage'] in ['128Mi','256Mi','512Mi']
       message: Invalid worker profile

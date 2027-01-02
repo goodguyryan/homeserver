@@ -5,9 +5,12 @@ COPY isolate.c .
 RUN gcc -O2 -Wall -Werror -o /isolate isolate.c -lseccomp
 COPY package*.json ./
 RUN npm ci --ignore-scripts --omit=optional --no-audit --no-fund
-RUN mkdir -p /cache/node_modules/@types && cp package-lock.json /cache/ && \
-    cp -r node_modules/typescript node_modules/undici-types /cache/node_modules/ && \
-    cp -r node_modules/@types/node /cache/node_modules/@types/
+RUN mkdir -p /cache && cp package-lock.json /cache/ && cp -a node_modules /cache/
+COPY locks/ /inputs/
+RUN for dir in /inputs/*/; do [ -d "$dir" ] || continue; \
+    key=$(sha256sum "$dir/package-lock.json" | cut -d' ' -f1) && \
+    npm ci --prefix "$dir" --ignore-scripts --omit=optional --no-audit --no-fund && \
+    mv "$dir" "/cache/$key" || exit 1; done
 COPY *.ts tsconfig.json ./
 RUN npm run build && npm prune --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund
 

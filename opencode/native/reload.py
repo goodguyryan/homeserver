@@ -9,6 +9,7 @@ def api(route, data=None):
 
 print("RELEASE", version, flush=True)
 projects = [root / name for name in ("retry", "ms", "import-audit") if (state / (name + ".head")).exists()]
+projects += [root / path.stem for path in sorted((state / "access").glob("*.json")) if root / path.stem not in projects]
 if not projects:
     print("Installed without demo roots. Check the ready event on first project open.", flush=True)
     raise SystemExit(0)

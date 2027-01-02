@@ -73,14 +73,14 @@ export function review(c: NativeChange) {
   }));
   assert(checks.every((x) => x.revision === digest && x.outcome === "pass"));
   const limitations =
-    "Checked committed inputs with the pinned TypeScript cache. Local modifications and untracked files were excluded. No publication or deployment.";
+    "Checked committed inputs in a disposable worker. Local modifications and untracked files were excluded. No publication or deployment.";
   const draft = [
     "# " + brief.summary,
     "Base " + c.turn.revision,
     "Candidate " + digest,
     reason,
     "Files changed\n" + files.map((f) => "- " + f).join("\n"),
-    "Typecheck, build, tests and review passed on this digest.",
+    "Configured checks and independent review passed on this digest.",
     "Sol reported " + brief.dissent,
     limitations,
   ].join("\n\n");

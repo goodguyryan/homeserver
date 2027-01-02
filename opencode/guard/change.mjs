@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { renameSync } from "node:fs";
+import { renameSync, statSync } from "node:fs";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -26,7 +26,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   const state = home(),
     root = join(state, "investigations"),
     config = join(root, ".opencode"),
-    directory = join(root, "import-audit"),
+    directory = join(root, "compiler-regression"),
     log = join(state, "audit");
   const git = (...args) =>
     execFileSync(
@@ -68,6 +68,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
         return [...pods.values()];
       },
       async create(l) {
+        assert.equal(l.gb, ["flash", "tester"].includes(l.role) ? 4 : 2);
         const pod = template(l, image),
           id = randomUUID();
         for (const value of Object.values(pod.metadata.labels))
@@ -127,10 +128,15 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
         assert(!text.includes("sha512-") && !text.includes("local.txt"));
         if (b.role === "developer") {
           if (revokeDuringSend) {
+            assert(p.files["src/audit/runtime.ts"].includes("onlyTypes"));
             const loader = join(config, "plugins/workspace.js");
             renameSync(loader, loader + ".disabled");
           }
           assert(!text.includes("Item319"));
+          if (!revokeDuringSend && !revise && !p.observation)
+            return reply({ search: "parse" });
+          if (!revokeDuringSend && !revise)
+            assert.match(p.observation, /src\/parse.ts/);
           if (revise) {
             const path = "src/audit/runtime.ts",
               before = p.files[path];
@@ -189,10 +195,10 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
           });
         }
         assert.equal(b.role, "flash");
-        if (!p.context) return reply({ search: ["src/legacy.ts"] });
+        if (!p.context) return reply({ search: ["src/index.ts"] });
         return reply({
           finding: "RAW explorer evidence",
-          citations: ["src/legacy.ts:1"],
+          citations: ["src/index.ts:1"],
         });
       },
     },
@@ -202,11 +208,12 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
     "127.0.0.1",
   );
   await once(server, "listening");
-  assert(!fleet.db.one("SELECT 1 FROM native_change_access"));
+  const enrollment = crypto.randomUUID();
+  assert(!fleet.db.one("SELECT 1 FROM native_enrollment"));
   fleet.db.run(
-    "INSERT INTO native_change_access VALUES('import-audit',?,?)",
-    revision,
-    Date.now() + 600000,
+    "INSERT INTO native_enrollment VALUES(?,'compiler-regression',?,'{}')",
+    grant.workspace,
+    enrollment,
   );
   let running = true;
   const ticks = (async () => {
@@ -237,6 +244,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
         return {
           tool: name,
           args: {
+            explorerGB: 4,
             questions: [
               "Where are imports counted?",
               "Which test checks runtime imports?",
@@ -253,6 +261,9 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
         args: {
           action,
           developer: 1,
+          developerGB: 2,
+          testerGB: 4,
+          reviewerGB: 2,
           order: revise ? "review-first" : "parallel",
           reason:
             action === "correct"
@@ -293,6 +304,17 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   const url =
     JSON.parse(readFileSync(join(state, "config", "opencode", "opencode.json")))
       .providers.openai.settings.baseURL + "/responses";
+  mkdirSync(join(state, "access"));
+  const stat = statSync(join(directory, ".git"), { bigint: true });
+  writeFileSync(
+    join(state, "access", "compiler-regression.json"),
+    JSON.stringify({
+      project: "compiler-regression",
+      workspace: grant.workspace,
+      enrollment,
+      identity: stat.dev + ":" + stat.ino,
+    }),
+  );
   const fixture = {
     url,
     development: true,
@@ -307,7 +329,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
     "import {appendFileSync} from 'node:fs'; import {workspacePlugin} from " +
       JSON.stringify(new URL("../native/workspace.mjs", import.meta.url).href) +
       ";export default workspacePlugin(" +
-      JSON.stringify({ ...grant, root, state }) +
+      JSON.stringify({ ...grant, root, state, version: "test" }) +
       ",{..." +
       JSON.stringify(fixture) +
       ",log:s=>appendFileSync(" +
@@ -339,7 +361,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
     "Please fix runtime import counting so type-only imports are excluded.",
   );
   assert.equal(primary, 2);
-  assert.equal(calls, 6);
+  assert.equal(calls, 7);
   assert.deepEqual(roles.slice(0, 4), [
     "flash",
     "flash",
@@ -364,7 +386,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   const { accepted } = saved();
   assert.equal(saved().sol, sol);
   assert.notEqual(first.digest, accepted.digest);
-  assert.equal(calls, 16);
+  assert.equal(calls, 17);
   assert.deepEqual(roles.slice(6), [
     "flash",
     "flash",
@@ -383,16 +405,16 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   );
   api = OpenCode.make(site.connection);
   await api.session.get(q);
-  fleet.db.run("DELETE FROM native_change_access");
+  fleet.db.run("DELETE FROM native_enrollment");
   actions = ["keep"];
   await prompt("Keep it on a separate local branch.", "error");
   assert.deepEqual(actions, []);
   assert.equal(git("branch", "--list", "candidate-*"), "");
   assert.equal(saved().accepted.digest, accepted.digest);
   fleet.db.run(
-    "INSERT INTO native_change_access VALUES('import-audit',?,?)",
-    revision,
-    Date.now() + 600000,
+    "INSERT INTO native_enrollment VALUES(?,'compiler-regression',?,'{}')",
+    grant.workspace,
+    enrollment,
   );
   actions = ["keep"];
   await prompt("Keep it on a separate local branch.");
@@ -405,7 +427,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
     await wait(40);
   assert.equal(pods.size, 0);
   assert.equal(fleet.leases("released IS NULL").length, 0);
-  assert.equal(calls, 16);
+  assert.equal(calls, 17);
   t.diagnostic("Kept " + branch + " and preserved dirty and untracked files");
 
   // Revoke readiness while the simulated provider has the developer request.
@@ -415,7 +437,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
   actions = ["staff"];
   const before = roles.length;
   await prompt(
-    "Fix the runtime import count for type-only declarations.",
+    "Start from " + branch + ", improve reporting for type-only declarations.",
     "error",
   );
   for (let i = 0; i < 250 && fleet.leases("released IS NULL").length; i++)
@@ -426,7 +448,7 @@ test("guarded chat authorizes a TypeScript change, reviews the exact digest and 
     "tester",
     "developer",
   ]);
-  assert.equal(calls, 21);
+  assert.equal(calls, 22);
   assert.equal(
     fleet.db.one(
       "SELECT state FROM provider_queue WHERE op='change' ORDER BY rowid DESC LIMIT 1",

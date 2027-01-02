@@ -86,7 +86,7 @@ export class Explorer {
     assert(
       b.generation === generation(b, this.input) &&
         b.role === "flash" &&
-        b.gb === 2 &&
+        [2, 4].includes(b.gb) &&
         b.base === hash(JSON.stringify(files)),
     );
     if (b.sequence === 1) {
